@@ -1,0 +1,331 @@
+From 93ca4cf0fa2ebe767c59baa27a9e00d533b7191e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 15:30:43 -0500
+Subject: [PATCH] Add analysis/greenland_under_ice_temperature.jl: water under
+ the Greenland Sea ice, model vs GLORYS
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Departure from the freezing point T − T_f(S) and salinity under the pack
+(ℵ > 0.8) and in the marginal ice zone (0.15–0.8) of the Greenland Sea:
+top-20 m means through the run and profiles 0–200 m by half. Tells whether
+the model's weak early-September melt comes from too little heat under the
+ice or from heat that does not reach it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvoEuCWoXqDDqAJ6pw8
+---
+ analysis/greenland_under_ice_temperature.jl | 300 ++++++++++++++++++++
+ 1 file changed, 300 insertions(+)
+ create mode 100644 analysis/greenland_under_ice_temperature.jl
+
+diff --git a/analysis/greenland_under_ice_temperature.jl b/analysis/greenland_under_ice_temperature.jl
+new file mode 100644
+index 0000000..54a2079
+--- /dev/null
++++ b/analysis/greenland_under_ice_temperature.jl
+@@ -0,0 +1,300 @@
++# Why does the model melt so little of the ice entering the Greenland Sea in early September? (patch 144) The ice
++# budget (142) found the model's residual (freezing − melt) near zero over days 0–10 while GLORYS loses ~8 km³/day.
++# The ice melts from below where the water under it is above its freezing point; this compares that water, model
++# against GLORYS:
++#
++#   - the departure from the freezing point T − T_f(S), T_f = −0.054 S (the linear liquidus of ClimaSeaIce and LIM2),
++#     averaged over the top 20 m, through the run;
++#   - profiles 0–200 m of T − T_f and S, over each half of the run;
++#
++# each for the pack (concentration > 80 %) and the marginal ice zone (15–80 %) of the Greenland Sea region (65–82°N,
++# 40°W–15°E, as sea_ice_comparison.jl). Water at the freezing point under the model's ice, warmer under GLORYS's: too
++# little heat reaches the ice (cold return Atlantic water, the Fram heat transport being 10–25 TW low). Water as warm
++# as GLORYS's under the model's ice: the heat is there but does not melt it (ice–ocean heat flux).
++#
++# Model: daily averages of T, S (arctic_ocean.jld2) and ℵ (arctic_sea_ice.jld2). GLORYS: daily thetao, so, siconc over
++# the box of greenland_ice_drift.jl, on its own grid and levels. Area- and thickness-weighted means; the profiles average
++# the wet cells of each level (so the mask narrows with depth, the same way in both). Caveat: the model's T is
++# conservative temperature (TEOS-10), GLORYS's potential temperature; near the freezing point they differ by a few
++# hundredths of a degree, small against the departures looked for.
++#
++#   julia --project=. analysis/greenland_under_ice_temperature.jl config_sep2005_30d_nemo_nz100_stress_core_all.toml [every_days]
++#
++# every_days (default 3, the days of greenland_ice_drift.jl): downloads GLORYS's 3-D thetao and so for those days over
++# its box (new files), siconc already there. Writes greenland_under_ice_temperature.md to output_dir and
++# greenland_under_ice_temperature.png to figure_dir. CPU, no GPU.
++
++include("../config.jl")
++
++using NumericalEarth, Oceananigans, Dates, JLD2, Printf, Statistics, CairoMakie
++using Oceananigans.Operators: Azᶜᶜᶜ
++using Oceananigans.OutputReaders: OnDisk
++using CopernicusMarine   # enables the GLORYS download extension
++using NumericalEarth.DataWrangling: BoundingBox, Metadatum, NCDatasets, Downloads, default_download_directory
++using NumericalEarth.DataWrangling.GLORYS: GLORYSDaily, GLORYS_dataset_variable_names
++using .NCDatasets: Dataset, dimnames
++
++every_days = length(ARGS) ≥ 2 ? parse(Int, ARGS[2]) : 3
++start_date = DateTime(config["time"]["start_date"])
++glorys_dir = isempty(data_dir) ? default_download_directory(GLORYSDaily()) : data_dir
++glorys_box = BoundingBox(longitude = (-41, 16), latitude = (64, 83))   # as greenland_ice_drift.jl
++max_depth = 200.0
++top_depth = 20.0
++liquidus_slope = 0.054
++
++in_region(λ, φ) = 65 ≤ φ ≤ 82 && -40 ≤ λ < 15
++class_names = ("pack (ℵ > 0.8)", "marginal ice zone (0.15–0.8)")
++ice_classes(ℵ) = (ℵ .> 0.8, (ℵ .> 0.15) .& (ℵ .≤ 0.8))
++
++clean(x) = ifelse(isfinite(x), Float64(x), 0.0)
++
++#####
++##### Means on any grid: per level over a mask, and over the top layer
++#####
++
++# fields: vectors of 2-D arrays (top level first), NaN where dry; mask: 2-D; area: 2-D cell areas
++function level_means(fields, mask, area)
++    out = Float64[]
++    for level_field in fields
++        use = mask .& isfinite.(level_field)
++        push!(out, count(use) == 0 ? NaN : sum(level_field[use] .* area[use]) / sum(area[use]))
++    end
++    return out
++end
++
++# Thickness-weighted mean of a profile over the levels whose interfaces lie within `top_depth`
++function top_mean(profile, interfaces)
++    total = 0.0
++    weight = 0.0
++    for k in eachindex(profile)
++        thickness = max(min(interfaces[k+1], top_depth) - interfaces[k], 0.0)
++        (thickness > 0 && isfinite(profile[k])) || continue
++        total += profile[k] * thickness
++        weight += thickness
++    end
++    return weight > 0 ? total / weight : NaN
++end
++
++#####
++##### The model
++#####
++
++grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++Nx, Ny, Nz = size(grid)
++ug = grid.underlying_grid
++zf = Float64.(collect(ug.z.cᵃᵃᶠ[1:Nz+1]))
++bottom_height = [Float64(grid.immersed_boundary.bottom_height[i, j, 1]) for i in 1:Nx, j in 1:Ny]
++λ = mod.(Array(λnodes(ug, Center(), Center(), Center())) .+ 180, 360) .- 180
++φ = Array(φnodes(ug, Center(), Center(), Center()))
++model_region = [-bottom_height[i, j] > 0 && in_region(λ[i, j], φ[i, j]) for i in 1:Nx, j in 1:Ny]
++model_area = [Azᶜᶜᶜ(i, j, 1, ug) for i in 1:Nx, j in 1:Ny]
++
++# Levels with their top within max_depth, top first; interfaces (m below the surface) from the top down
++model_levels = reverse(findall(k -> -zf[k+1] < max_depth, 1:Nz))
++model_interfaces = vcat([-zf[model_levels[1]+1]], [-zf[k] for k in model_levels])
++model_level_depths = [(model_interfaces[m] + model_interfaces[m+1]) / 2 for m in eachindex(model_levels)]
++
++function interior_part(a)
++    a = ndims(a) == 3 ? a[:, :, 1] : a
++    hx, hy = (size(a, 1) - Nx) ÷ 2, (size(a, 2) - Ny) ÷ 2
++    return Float64.(a[hx+1:hx+Nx, hy+1:hy+Ny])
++end
++
++# One level of a saved 3-D field, NaN where the cell is dry (its top at or below the sea floor)
++function model_level(a, k)
++    hx, hy = (size(a, 1) - Nx) ÷ 2, (size(a, 2) - Ny) ÷ 2
++    hz = (size(a, 3) - Nz) ÷ 2
++    level_field = Float64.(a[hx+1:hx+Nx, hy+1:hy+Ny, hz+k])
++    return [zf[k+1] > bottom_height[i, j] ? level_field[i, j] : NaN for i in 1:Nx, j in 1:Ny]
++end
++
++# Profiles (top first) of T − T_f and S for each ice class
++function class_profiles(T_levels, S_levels, ℵ, region, area)
++    departure = [T .- (-liquidus_slope .* S) for (T, S) in zip(T_levels, S_levels)]
++    return map(ice_classes(clamp.(clean.(ℵ), 0, 1))) do class_mask
++        mask = region .& class_mask
++        (; departure = level_means(departure, mask, area), salinity = level_means(S_levels, mask, area), cells = count(mask))
++    end
++end
++
++sea_ice_file = joinpath(output_dir, "arctic_sea_ice.jld2")
++iterations = jldopen(sea_ice_file) do f
++    sort(filter(!=("serialized"), keys(f["timeseries/t"])), by = s -> parse(Int, s))
++end
++iterations = filter(n -> parse(Int, n) > 0, iterations)
++selected = iterations[1:every_days:end]
++
++model_results = []
++sample_dates = Date[]
++jldopen(sea_ice_file) do ice_file
++    jldopen(ocean_output_file) do ocean_file
++        for n in selected
++            haskey(ocean_file["timeseries/T"], n) || continue
++            end_day = ice_file["timeseries/t/$n"] / 86400
++            date = Date(start_date + Millisecond(round(Int, (end_day - 1) * 86400e3)))   # the averaged day
++            ℵ = interior_part(ice_file["timeseries/ℵ/$n"])
++            T3 = ocean_file["timeseries/T/$n"]
++            S3 = ocean_file["timeseries/S/$n"]
++            T_levels = [model_level(T3, k) for k in model_levels]
++            S_levels = [model_level(S3, k) for k in model_levels]
++            push!(model_results, class_profiles(T_levels, S_levels, ℵ, model_region, model_area))
++            push!(sample_dates, date)
++            @info "Model: $date"
++        end
++    end
++end
++
++#####
++##### GLORYS
++#####
++
++function read_glorys(name, date)
++    metadata = Metadatum(name; dataset = GLORYSDaily(), date = DateTime(date), region = glorys_box, dir = glorys_dir)
++    path = Downloads.download(metadata)
++    ds = Dataset(path)
++    var = ds[GLORYS_dataset_variable_names[name]]
++    lon, lat = Float64.(ds["longitude"][:]), Float64.(ds["latitude"][:])
++    if "depth" in dimnames(var)
++        data = Float64.(coalesce.(var[:, :, :, 1], NaN))
++        level_depths = Float64.(ds["depth"][:])
++    else
++        data = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, 1] : var[:, :], NaN))
++        level_depths = Float64[]
++    end
++    close(ds)
++    return (; lon, lat, level_depths, data)
++end
++
++glorys_results = []
++glorys_level_depths = Float64[]
++glorys_interfaces = Float64[]
++for date in sample_dates
++    T = read_glorys(:temperature, date)
++    S = read_glorys(:salinity, date).data
++    ℵ = read_glorys(:sea_ice_concentration, date).data
++    glorys_levels = findall(<(max_depth), T.level_depths)
++    global glorys_level_depths = T.level_depths[glorys_levels]
++    # Interfaces halfway between level depths, the top one at the surface
++    global glorys_interfaces = vcat([0.0], [(T.level_depths[k] + T.level_depths[k+1]) / 2 for k in glorys_levels])
++    region = [in_region(T.lon[i], T.lat[j]) && isfinite(T.data[i, j, 1]) for i in eachindex(T.lon), j in eachindex(T.lat)]
++    area = [cosd(T.lat[j]) for i in eachindex(T.lon), j in eachindex(T.lat)]
++    T_levels = [T.data[:, :, k] for k in glorys_levels]
++    S_levels = [S[:, :, k] for k in glorys_levels]
++    push!(glorys_results, class_profiles(T_levels, S_levels, ℵ, region, area))
++    @info "GLORYS: $date"
++end
++
++#####
++##### Table: the top 20 m through the run, and the profiles by half
++#####
++
++format_value(x, digits) = isfinite(x) ? (digits == 2 ? @sprintf("%.2f", x) : @sprintf("%.3f", x)) : "—"
++
++io = IOBuffer()
++println(io, "# $experiment: Greenland Sea water under the ice, model / GLORYS\n")
++println(io, "Region 65–82°N, 40°W–15°E. T − T_f with T_f = −$(liquidus_slope) S (°C); S (g/kg). Area-weighted over the ",
++            "ice class, thickness-weighted over the top $(round(Int, top_depth)) m. Model T conservative, GLORYS potential.\n")
++
++println(io, "## Top $(round(Int, top_depth)) m through the run\n")
++println(io, "| Day | ", join(["$name: cells | T − T_f | S" for name in class_names], " | "), " |")
++println(io, "|---|", repeat("---|", 3 * length(class_names)))
++for (k, date) in enumerate(sample_dates)
++    cells = String[]
++    for c in eachindex(class_names)
++        model_class, glorys_class = model_results[k][c], glorys_results[k][c]
++        push!(cells, "$(model_class.cells) / $(glorys_class.cells)")
++        push!(cells, format_value(top_mean(model_class.departure, model_interfaces), 3) * " / " *
++                     format_value(top_mean(glorys_class.departure, glorys_interfaces), 3))
++        push!(cells, format_value(top_mean(model_class.salinity, model_interfaces), 2) * " / " *
++                     format_value(top_mean(glorys_class.salinity, glorys_interfaces), 2))
++    end
++    println(io, "| $date | ", join(cells, " | "), " |")
++end
++println(io)
++
++halves = (("first half", 1:length(sample_dates) ÷ 2), ("second half", length(sample_dates) ÷ 2 + 1:length(sample_dates)))
++function mean_profile(results, c, key, day_range)
++    profiles = [getproperty(r[c], key) for r in results[day_range]]
++    out = Float64[]
++    for m in eachindex(first(profiles))
++        finite = filter(isfinite, [p[m] for p in profiles])
++        push!(out, isempty(finite) ? NaN : mean(finite))
++    end
++    return out
++end
++
++function interpolate_profile(profile, from, to)
++    out = fill(NaN, length(to))
++    for (m, target) in enumerate(to)
++        k = searchsortedlast(from, target)
++        if 1 ≤ k < length(from)
++            w = (target - from[k]) / (from[k+1] - from[k])
++            out[m] = (1 - w) * profile[k] + w * profile[k+1]
++        elseif k == length(from) && target == from[end]
++            out[m] = profile[end]
++        end
++    end
++    return out
++end
++
++summary_profiles = Dict()
++for (period_name, day_range) in halves
++    isempty(day_range) && continue
++    println(io, "## Profiles, $period_name ($(sample_dates[first(day_range)]) – $(sample_dates[last(day_range)]))\n")
++    println(io, "| depth (m) | ", join(["$name: T − T_f | S" for name in class_names], " | "), " |")
++    println(io, "|---|", repeat("---|", 2 * length(class_names)))
++    columns = []
++    for c in eachindex(class_names)
++        model_departure = mean_profile(model_results, c, :departure, day_range)
++        glorys_departure = mean_profile(glorys_results, c, :departure, day_range)
++        model_salinity = mean_profile(model_results, c, :salinity, day_range)
++        glorys_salinity = mean_profile(glorys_results, c, :salinity, day_range)
++        summary_profiles[(period_name, c)] = (; model_departure, glorys_departure, model_salinity, glorys_salinity)
++        push!(columns, (interpolate_profile(glorys_departure, glorys_level_depths, model_level_depths),
++                        interpolate_profile(glorys_salinity, glorys_level_depths, model_level_depths),
++                        model_departure, model_salinity))
++    end
++    for m in eachindex(model_level_depths)
++        cells = String[]
++        for (glorys_departure_at, glorys_salinity_at, model_departure, model_salinity) in columns
++            push!(cells, format_value(model_departure[m], 3) * " / " * format_value(glorys_departure_at[m], 3))
++            push!(cells, format_value(model_salinity[m], 2) * " / " * format_value(glorys_salinity_at[m], 2))
++        end
++        println(io, "| ", @sprintf("%.1f", model_level_depths[m]), " | ", join(cells, " | "), " |")
++    end
++    println(io)
++end
++
++table_text = String(take!(io))
++print(table_text)
++table_file = joinpath(output_dir, "greenland_under_ice_temperature.md")
++write(table_file, table_text)
++@info "Wrote $table_file"
++
++#####
++##### Figure: top-20 m departure through the run (row 1), profiles by half (rows 2–3), for each class
++#####
++
++sample_days = [Dates.value(date - Date(start_date)) + 0.5 for date in sample_dates]
++fig = Figure(size = (1300, 1250))
++for c in eachindex(class_names)
++    ax = Axis(fig[1, c]; title = "$(class_names[c]): top $(round(Int, top_depth)) m", xlabel = "day of the run",
++              ylabel = "T − T_f (°C)")
++    lines!(ax, sample_days, [top_mean(r[c].departure, model_interfaces) for r in model_results]; color = :royalblue, label = "model")
++    lines!(ax, sample_days, [top_mean(r[c].departure, glorys_interfaces) for r in glorys_results]; color = :black, label = "GLORYS")
++    c == 1 && axislegend(ax; position = :lt)
++    for (row, (period_name, _)) in enumerate(halves)
++        haskey(summary_profiles, (period_name, c)) || continue
++        profiles = summary_profiles[(period_name, c)]
++        ax_profile = Axis(fig[row + 1, c]; title = "$(class_names[c]), $period_name", xlabel = "T − T_f (°C)",
++                          ylabel = "depth (m)", yreversed = true, limits = (nothing, (0, max_depth)))
++        lines!(ax_profile, profiles.model_departure, model_level_depths; color = :royalblue, label = "model")
++        lines!(ax_profile, profiles.glorys_departure, glorys_level_depths; color = :black, label = "GLORYS")
++        vlines!(ax_profile, [0.0]; color = :gray, linestyle = :dot)
++    end
++end
++Label(fig[0, :], "$experiment: Greenland Sea water under the ice"; fontsize = 18)
++
++figure_file = joinpath(figure_dir, "greenland_under_ice_temperature.png")
++save(figure_file, fig)
++@info "Wrote $figure_file"
+-- 
+2.43.0
+

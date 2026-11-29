@@ -1,0 +1,268 @@
+From cf50891bfabd6c920808db027e194ad7f273ed83 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 15:30:43 -0500
+Subject: [PATCH] =?UTF-8?q?Add=20analysis/fram=5Fstrait=5Fice=5Fflux.jl:?=
+ =?UTF-8?q?=20ice=20export=20across=2079=C2=B0N,=20model=20vs=20GLORYS=20v?=
+ =?UTF-8?q?s=20observations?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Southward ice area and volume flux across Fram Strait at 79°N (30°W–15°E,
+Greenland to Svalbard), from the daily means with upwind ℵ / ℵh on each
+dataset's own grid, totalled per calendar month, with an optional file of
+observed monthly area exports (Smedsrud et al. 2017, PANGAEA).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvoEuCWoXqDDqAJ6pw8
+---
+ analysis/fram_strait_ice_flux.jl | 237 +++++++++++++++++++++++++++++++
+ 1 file changed, 237 insertions(+)
+ create mode 100644 analysis/fram_strait_ice_flux.jl
+
+diff --git a/analysis/fram_strait_ice_flux.jl b/analysis/fram_strait_ice_flux.jl
+new file mode 100644
+index 0000000..bda2fa4
+--- /dev/null
++++ b/analysis/fram_strait_ice_flux.jl
+@@ -0,0 +1,237 @@
++# Is the Fram Strait ice export too large, against observations and not only against GLORYS? (patch 143) The Greenland
++# Sea budget (142) found 1.4 × GLORYS's ice import across 82°N, and both above the observed mean Fram Strait area export
++# (Smedsrud et al. 2017: ~880 000 km² a year, ~2.4 × 10³ km²/day). This puts the flux on a gate comparable to the
++# observed one: 79°N from Greenland to Svalbard (30°W–15°E; Greenland's coast and Spitsbergen close it).
++#
++# The gate is the boundary between the ocean cells south of 79°N and those north of it, within 30°W–15°E (a staircase
++# on the model's grid, a straight line on GLORYS's). Southward ice area flux Σ ℵ u·n dl and volume flux Σ ℵ h u·n dl
++# across it, from the daily means with the upwind cell's ℵ (or ℵh), as greenland_ice_budget.jl: the model on its own C
++# grid, GLORYS on its 1/12° grid (face velocity the mean of the two cells'). Totals per calendar month (the days of
++# the month the run covers), and optionally the observed monthly area export next to them.
++#
++#   julia --project=. analysis/fram_strait_ice_flux.jl config_sep2005_30d_nemo_nz100_stress_core_all.toml [observations.csv]
++#
++# observations.csv (optional): one line per month, "YYYY-MM,area export in 10³ km²", e.g. "2005-09,64", taken by hand
++# from Smedsrud et al.'s monthly series (PANGAEA, doi:10.1594/PANGAEA.868944). Lines starting with # are skipped.
++# Downloads GLORYS's daily sithick, siconc, usi, vsi over the whole-domain sea-ice box (the files 142 used). Writes
++# fram_strait_ice_flux.md to output_dir and fram_strait_ice_flux.png to figure_dir. CPU, no GPU.
++
++include("../config.jl")
++
++using NumericalEarth, Oceananigans, Dates, JLD2, Printf, Statistics, CairoMakie
++using Oceananigans.Operators: Δxᶜᶠᶜ, Δyᶠᶜᶜ
++using Oceananigans.OutputReaders: OnDisk
++using CopernicusMarine   # enables the GLORYS download extension
++using NumericalEarth.DataWrangling: BoundingBox, Metadatum, NCDatasets, Downloads, default_download_directory
++using NumericalEarth.DataWrangling.GLORYS: GLORYSDaily, GLORYS_dataset_variable_names
++using .NCDatasets: Dataset
++
++start_date = DateTime(config["time"]["start_date"])
++glorys_dir = isempty(data_dir) ? default_download_directory(GLORYSDaily()) : data_dir
++glorys_box = BoundingBox(longitude = (-180.0, 180.0), latitude = (43.4, 90.0))
++earth_radius = 6371e3
++
++gate_latitude = 79.0
++in_window(λ) = -30 ≤ λ ≤ 15
++south_of_gate(λ, φ) = in_window(λ) && 70 ≤ φ < gate_latitude   # the cells whose northern boundary is the gate
++north_of_gate(λ, φ) = in_window(λ) && φ ≥ gate_latitude
++
++clean(x) = ifelse(isfinite(x), Float64(x), 0.0)
++upwind(U, q_left, q_right) = U > 0 ? U * q_left : U * q_right
++
++# Southward flux across the faces between a cell north of the gate and one south of it. Fx[i, j]: flux across the face
++# between (i-1, j) and (i, j), positive towards i; Fy likewise in j. south, north: the two sets of cells.
++function gate_flux(Fx, Fy, south, north)
++    flux = 0.0
++    N1, N2 = size(south)
++    for j in 1:N2, i in 2:N1
++        north[i-1, j] && south[i, j] && (flux += Fx[i, j])   # from (i-1, j) into (i, j)
++        south[i-1, j] && north[i, j] && (flux -= Fx[i, j])
++    end
++    for j in 2:N2, i in 1:N1
++        north[i, j-1] && south[i, j] && (flux += Fy[i, j])
++        south[i, j-1] && north[i, j] && (flux -= Fy[i, j])
++    end
++    return flux
++end
++
++#####
++##### The model
++#####
++
++grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++Nx, Ny, Nz = size(grid)
++ug = grid.underlying_grid
++bottom_height = grid.immersed_boundary.bottom_height
++model_ocean = [-Float64(bottom_height[i, j, 1]) > 0 for i in 1:Nx, j in 1:Ny]
++λ = mod.(Array(λnodes(ug, Center(), Center(), Center())) .+ 180, 360) .- 180
++φ = Array(φnodes(ug, Center(), Center(), Center()))
++model_south = [model_ocean[i, j] && south_of_gate(λ[i, j], φ[i, j]) for i in 1:Nx, j in 1:Ny]
++model_north = [model_ocean[i, j] && north_of_gate(λ[i, j], φ[i, j]) for i in 1:Nx, j in 1:Ny]
++face_length_x = [Δyᶠᶜᶜ(i, j, 1, ug) for i in 1:Nx, j in 1:Ny]
++face_length_y = [Δxᶜᶠᶜ(i, j, 1, ug) for i in 1:Nx, j in 1:Ny]
++
++function interior_part(a)
++    a = ndims(a) == 3 ? a[:, :, 1] : a
++    hx, hy = (size(a, 1) - Nx) ÷ 2, (size(a, 2) - Ny) ÷ 2
++    return Float64.(a[hx+1:hx+Nx, hy+1:hy+Ny])
++end
++
++function model_fluxes(uᵢ, vᵢ, q)
++    Fx = zeros(Nx, Ny)
++    Fy = zeros(Nx, Ny)
++    for j in 1:Ny, i in 2:Nx
++        model_ocean[i-1, j] && model_ocean[i, j] || continue
++        Fx[i, j] = face_length_x[i, j] * upwind(clean(uᵢ[i, j]), q[i-1, j], q[i, j])
++    end
++    for j in 2:Ny, i in 1:Nx
++        model_ocean[i, j-1] && model_ocean[i, j] || continue
++        Fy[i, j] = face_length_y[i, j] * upwind(clean(vᵢ[i, j]), q[i, j-1], q[i, j])
++    end
++    return Fx, Fy
++end
++
++sea_ice_file = joinpath(output_dir, "arctic_sea_ice.jld2")
++window_days = config["output"]["average_hours"] / 24
++model_dates = Date[]
++model_area_flux = Float64[]     # m²/s, southward
++model_volume_flux = Float64[]   # m³/s, southward
++jldopen(sea_ice_file) do f
++    iterations = sort(filter(!=("serialized"), keys(f["timeseries/t"])), by = s -> parse(Int, s))
++    iterations = filter(n -> parse(Int, n) > 0, iterations)   # the averages, not the initial state
++    for n in iterations
++        h, ℵ, uᵢ, vᵢ = [interior_part(f["timeseries/$name/$n"]) for name in ("h", "ℵ", "uᵢ", "vᵢ")]
++        ℵc = clamp.(clean.(ℵ), 0, 1)
++        push!(model_area_flux, gate_flux(model_fluxes(uᵢ, vᵢ, ℵc)..., model_south, model_north))
++        push!(model_volume_flux, gate_flux(model_fluxes(uᵢ, vᵢ, ℵc .* clean.(h))..., model_south, model_north))
++        mid_day = f["timeseries/t/$n"] / 86400 - window_days / 2
++        push!(model_dates, Date(start_date + Millisecond(round(Int, (mid_day - 0.5) * 86400e3))))
++    end
++end
++@info "Model: $(length(model_dates)) days, $(first(model_dates)) to $(last(model_dates)); gate faces from " *
++      "$(count(model_south)) cells south and $(count(model_north)) north of $(gate_latitude)°N"
++
++#####
++##### GLORYS
++#####
++
++function read_glorys(name, date)
++    metadata = Metadatum(name; dataset = GLORYSDaily(), date = DateTime(date), region = glorys_box, dir = glorys_dir)
++    path = Downloads.download(metadata)
++    ds = Dataset(path)
++    var = ds[GLORYS_dataset_variable_names[name]]
++    lon, lat = Float64.(ds["longitude"][:]), Float64.(ds["latitude"][:])
++    data = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, 1] : var[:, :], NaN))
++    close(ds)
++    return (; lon, lat, data)
++end
++
++first_field = read_glorys(:sea_ice_concentration, first(model_dates))
++cut_i = findall(x -> -35 ≤ x ≤ 20, first_field.lon)
++cut_j = findall(y -> 68 ≤ y ≤ 84, first_field.lat)
++glorys_lon, glorys_lat = first_field.lon[cut_i], first_field.lat[cut_j]
++Δλ = deg2rad(glorys_lon[2] - glorys_lon[1])
++Δφ = deg2rad(glorys_lat[2] - glorys_lat[1])
++glorys_face_x = earth_radius * Δφ
++glorys_face_y = [earth_radius * cosd(glorys_lat[j] - rad2deg(Δφ) / 2) * Δλ for j in eachindex(glorys_lat)]
++glorys_wet = isfinite.(first_field.data[cut_i, cut_j])
++glorys_south = [glorys_wet[i, j] && south_of_gate(glorys_lon[i], glorys_lat[j]) for i in eachindex(glorys_lon), j in eachindex(glorys_lat)]
++glorys_north = [glorys_wet[i, j] && north_of_gate(glorys_lon[i], glorys_lat[j]) for i in eachindex(glorys_lon), j in eachindex(glorys_lat)]
++
++function glorys_fluxes(u, v, q)
++    N1, N2 = size(q)
++    Fx = zeros(N1, N2)
++    Fy = zeros(N1, N2)
++    for j in 1:N2, i in 2:N1
++        glorys_wet[i-1, j] && glorys_wet[i, j] || continue
++        Fx[i, j] = glorys_face_x * upwind((clean(u[i-1, j]) + clean(u[i, j])) / 2, q[i-1, j], q[i, j])
++    end
++    for j in 2:N2, i in 1:N1
++        glorys_wet[i, j-1] && glorys_wet[i, j] || continue
++        Fy[i, j] = glorys_face_y[j] * upwind((clean(v[i, j-1]) + clean(v[i, j])) / 2, q[i, j-1], q[i, j])
++    end
++    return Fx, Fy
++end
++
++glorys_area_flux = Float64[]
++glorys_volume_flux = Float64[]
++for date in model_dates
++    h  = read_glorys(:sea_ice_thickness, date).data[cut_i, cut_j]
++    ℵc = clamp.(clean.(read_glorys(:sea_ice_concentration, date).data[cut_i, cut_j]), 0, 1)
++    u  = read_glorys(:sea_ice_u_velocity, date).data[cut_i, cut_j]
++    v  = read_glorys(:sea_ice_v_velocity, date).data[cut_i, cut_j]
++    push!(glorys_area_flux, gate_flux(glorys_fluxes(u, v, ℵc)..., glorys_south, glorys_north))
++    push!(glorys_volume_flux, gate_flux(glorys_fluxes(u, v, ℵc .* clean.(h))..., glorys_south, glorys_north))
++    @info "GLORYS: $date"
++end
++
++#####
++##### Observations (optional)
++#####
++
++observed = Dict{String, Float64}()
++if length(ARGS) ≥ 2
++    for line in eachline(ARGS[2])
++        stripped = strip(line)
++        (isempty(stripped) || startswith(stripped, "#")) && continue
++        month_label, amount = split(stripped, ",")
++        observed[strip(month_label)] = parse(Float64, strip(amount))
++    end
++    @info "Observed monthly area export for $(length(observed)) months from $(ARGS[2])"
++end
++
++#####
++##### Monthly totals
++#####
++
++month_label(date) = Dates.format(date, "yyyy-mm")
++month_labels = unique(month_label.(model_dates))
++
++io = IOBuffer()
++println(io, "# $experiment: Fram Strait ice export at $(gate_latitude)°N (30°W–15°E), model / GLORYS\n")
++println(io, "Southward fluxes from the daily means (upwind ℵ, ℵh). Area in 10³ km², volume in km³, totals over the days ",
++            "of each month the run covers. Observed: Smedsrud et al. (2017) monthly area export, where given.\n")
++println(io, "| Month | days | area: model | GLORYS | observed | volume: model | GLORYS |")
++println(io, "|---|---|---|---|---|---|---|")
++for label in month_labels
++    days_in = findall(d -> month_label(d) == label, model_dates)
++    area_model  = sum(model_area_flux[days_in]) * 86400 / 1e9
++    area_glorys = sum(glorys_area_flux[days_in]) * 86400 / 1e9
++    volume_model  = sum(model_volume_flux[days_in]) * 86400 / 1e9
++    volume_glorys = sum(glorys_volume_flux[days_in]) * 86400 / 1e9
++    observed_text = haskey(observed, label) ? @sprintf("%.0f", observed[label]) : "—"
++    println(io, "| $label | $(length(days_in)) | ", @sprintf("%.0f", area_model), " | ", @sprintf("%.0f", area_glorys), " | ",
++            observed_text, " | ", @sprintf("%.0f", volume_model), " | ", @sprintf("%.0f", volume_glorys), " |")
++end
++println(io)
++println(io, @sprintf("Mean over the run: area %.2f / %.2f × 10³ km²/day, volume %.1f / %.1f km³/day (model / GLORYS). ",
++                     mean(model_area_flux) * 86400 / 1e9, mean(glorys_area_flux) * 86400 / 1e9,
++                     mean(model_volume_flux) * 86400 / 1e9, mean(glorys_volume_flux) * 86400 / 1e9),
++            "Observed annual mean (Smedsrud et al. 2017): ~2.4 × 10³ km²/day.")
++
++table_text = String(take!(io))
++print(table_text)
++table_file = joinpath(output_dir, "fram_strait_ice_flux.md")
++write(table_file, table_text)
++@info "Wrote $table_file"
++
++#####
++##### Figure: daily fluxes
++#####
++
++run_day = [Dates.value(d - first(model_dates)) + 0.5 for d in model_dates]
++fig = Figure(size = (1200, 450))
++for (column, (title, model_series, glorys_series, scale, ylabel)) in enumerate(
++        (("ice area flux, southward", model_area_flux, glorys_area_flux, 86400 / 1e9, "10³ km²/day"),
++         ("ice volume flux, southward", model_volume_flux, glorys_volume_flux, 86400 / 1e9, "km³/day")))
++    ax = Axis(fig[1, column]; title, xlabel = "day since $(first(model_dates))", ylabel)
++    lines!(ax, run_day, model_series .* scale; color = :royalblue, label = "model")
++    lines!(ax, run_day, glorys_series .* scale; color = :black, label = "GLORYS")
++    column == 1 && hlines!(ax, [880.0 / 365.25]; color = :gray, linestyle = :dash, label = "observed annual mean")
++    column == 1 && axislegend(ax; position = :lt)
++end
++Label(fig[0, :], "$experiment: Fram Strait at $(gate_latitude)°N"; fontsize = 18)
++
++figure_file = joinpath(figure_dir, "fram_strait_ice_flux.png")
++save(figure_file, fig)
++@info "Wrote $figure_file"
+-- 
+2.43.0
+
