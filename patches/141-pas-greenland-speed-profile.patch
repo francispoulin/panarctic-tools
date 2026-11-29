@@ -1,0 +1,289 @@
+From de86d1e22773c273c6af6ddad11f14f522af076a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 14:05:01 -0500
+Subject: [PATCH] =?UTF-8?q?Add=20analysis/greenland=5Fspeed=5Fprofile.jl:?=
+ =?UTF-8?q?=20Greenland=20Sea=20speed=20vs=20depth,=200=E2=80=93200=20m,?=
+ =?UTF-8?q?=20model=20vs=20GLORYS?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Mean |u| at each level under the ice and over all cells, columns at least
+200 m deep, by half of the run, with GLORYS's profile at the model's depths
+and the ratio. Separates an excess confined to the top tens of metres
+(under-ice mixing) from one at every depth (the East Greenland Current's
+circulation). Reuses greenland_ice_drift.jl's GLORYS box and days.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvoEuCWoXqDDqAJ6pw8
+---
+ analysis/greenland_speed_profile.jl | 257 ++++++++++++++++++++++++++++
+ 1 file changed, 257 insertions(+)
+ create mode 100644 analysis/greenland_speed_profile.jl
+
+diff --git a/analysis/greenland_speed_profile.jl b/analysis/greenland_speed_profile.jl
+new file mode 100644
+index 0000000..1b87ca2
+--- /dev/null
++++ b/analysis/greenland_speed_profile.jl
+@@ -0,0 +1,257 @@
++# Where in the water column is the Greenland Sea too fast? (patch 141) greenland_ice_drift.jl (133) found the ice ~1.6 ×
++# GLORYS's speed and the model's top ocean level under it ~1.8 ×. This follows the ocean speed down, 0–200 m, under the
++# ice and over the whole region, model against GLORYS:
++#
++#   - too fast only in the top tens of metres, about GLORYS by ~50 m: the momentum the ice passes down stays in too thin
++#     a layer → under-ice mixing (NEMO's TKE under ice);
++#   - about the same excess at every depth: the East Greenland Current itself is too fast → the circulation (boundary
++#     inflow from Fram Strait, density structure), not the surface coupling.
++#
++# Speeds |u| on each dataset's own levels, from the model's daily averages (arctic_ocean.jld2: u, v; arctic_sea_ice.jld2:
++# ℵ) and GLORYS's daily means (uo, vo, siconc) over the same box and days as greenland_ice_drift.jl, so the 3-D files it
++# downloaded are reused. Area-weighted means at each level over columns of the Greenland Sea region (65–82°N, 40°W–15°E)
++# at least `max_depth` deep (the same columns at every level, so the profile is not a change of mask), for two sets:
++# ice cells (concentration > 15 %) and all cells. The table puts GLORYS's mean profile, interpolated linearly in depth,
++# at the model's level centres, with the ratio. The model's u, v are taken at the west and south faces of each cell, as
++# in greenland_ice_drift.jl (speeds need no rotation).
++#
++#   julia --project=. analysis/greenland_speed_profile.jl config_sep2005_30d_nemo_nz100_stress_core_all.toml [every_days] [max_depth]
++#
++# every_days (default 3, as greenland_ice_drift.jl), max_depth (m, default 200). Writes greenland_speed_profile.md to
++# output_dir and greenland_speed_profile.png to figure_dir. CPU, no GPU.
++
++include("../config.jl")
++
++using NumericalEarth, Oceananigans, Dates, JLD2, Printf, Statistics, CairoMakie
++using Oceananigans.Operators: Azᶜᶜᶜ
++using Oceananigans.OutputReaders: OnDisk
++using CopernicusMarine   # enables the GLORYS download extension
++using NumericalEarth.DataWrangling: BoundingBox, Metadatum, NCDatasets, Downloads, default_download_directory
++using NumericalEarth.DataWrangling.GLORYS: GLORYSDaily, GLORYS_dataset_variable_names
++using .NCDatasets: Dataset, dimnames
++
++every_days = length(ARGS) ≥ 2 ? parse(Int, ARGS[2]) : 3
++max_depth  = length(ARGS) ≥ 3 ? parse(Float64, ARGS[3]) : 200.0
++start_date = DateTime(config["time"]["start_date"])
++glorys_dir = isempty(data_dir) ? default_download_directory(GLORYSDaily()) : data_dir
++
++in_region(λ, φ) = 65 ≤ φ ≤ 82 && -40 ≤ λ < 15
++glorys_box = BoundingBox(longitude = (-41, 16), latitude = (64, 83))   # as greenland_ice_drift.jl: same files
++
++#####
++##### Model grid, levels, columns
++#####
++
++grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++Nx, Ny, Nz = size(grid)
++ug = grid.underlying_grid
++zf = Float64.(collect(ug.z.cᵃᵃᶠ[1:Nz+1]))
++zc = (zf[1:Nz] .+ zf[2:Nz+1]) ./ 2
++bottom_height = grid.immersed_boundary.bottom_height
++column_depth = [max(-Float64(bottom_height[i, j, 1]), 0.0) for i in 1:Nx, j in 1:Ny]
++λ = mod.(Array(λnodes(ug, Center(), Center(), Center())) .+ 180, 360) .- 180
++φ = Array(φnodes(ug, Center(), Center(), Center()))
++model_columns = [column_depth[i, j] ≥ max_depth && in_region(λ[i, j], φ[i, j]) for i in 1:Nx, j in 1:Ny]
++model_area = [Azᶜᶜᶜ(i, j, 1, ug) for i in 1:Nx, j in 1:Ny]
++
++# Model levels whose centre is within max_depth, top first
++model_levels = reverse(findall(z -> -z ≤ max_depth, zc))
++model_level_depths = -zc[model_levels]
++
++function interior_part(a)
++    hx, hy = (size(a, 1) - Nx) ÷ 2, (size(a, 2) - Ny) ÷ 2
++    return Float64.(a[hx+1:hx+Nx, hy+1:hy+Ny])
++end
++level_part(a, k) = interior_part(a[:, :, (size(a, 3) - Nz) ÷ 2 + k])
++surface_part(a) = interior_part(ndims(a) == 3 ? a[:, :, 1] : a)
++
++clean(x) = ifelse(isfinite(x), x, 0.0)
++weighted_mean(x, w) = isempty(x) ? NaN : sum(x .* w) / sum(w)
++
++# Mean speed at each level over the masks `ice` and `all_cells`; u_levels, v_levels: vectors of 2-D arrays, top first
++function speed_profiles(u_levels, v_levels, ice, all_cells, area)
++    ice_profile = Float64[]
++    all_profile = Float64[]
++    for k in eachindex(u_levels)
++        speed = sqrt.(clean.(u_levels[k]) .^ 2 .+ clean.(v_levels[k]) .^ 2)
++        push!(ice_profile, weighted_mean(speed[ice], area[ice]))
++        push!(all_profile, weighted_mean(speed[all_cells], area[all_cells]))
++    end
++    return (; ice = ice_profile, all = all_profile, ice_cells = count(ice), all_cells = count(all_cells))
++end
++
++#####
++##### The model's daily averages
++#####
++
++sea_ice_file = joinpath(output_dir, "arctic_sea_ice.jld2")
++iterations = jldopen(sea_ice_file) do f
++    sort(filter(!=("serialized"), keys(f["timeseries/t"])), by = s -> parse(Int, s))
++end
++iterations = filter(n -> parse(Int, n) > 0, iterations)   # the averages, not the initial state
++selected = iterations[1:every_days:end]
++
++model_results = []
++sample_dates = Date[]
++jldopen(sea_ice_file) do ice_file
++    jldopen(ocean_output_file) do ocean_file
++        for n in selected
++            haskey(ocean_file["timeseries/u"], n) || continue
++            end_day = ice_file["timeseries/t/$n"] / 86400
++            date = Date(start_date + Millisecond(round(Int, (end_day - 1) * 86400e3)))   # the averaged day
++            ℵ = surface_part(ice_file["timeseries/ℵ/$n"])
++            u3 = ocean_file["timeseries/u/$n"]
++            v3 = ocean_file["timeseries/v/$n"]
++            u_levels = [level_part(u3, k) for k in model_levels]
++            v_levels = [level_part(v3, k) for k in model_levels]
++            ice = model_columns .& (clean.(ℵ) .> 0.15)
++            push!(model_results, speed_profiles(u_levels, v_levels, ice, model_columns, model_area))
++            push!(sample_dates, date)
++            @info "Model: $date"
++        end
++    end
++end
++
++#####
++##### GLORYS's daily means over the box, on its own grid and levels
++#####
++
++function read_glorys(name, date)
++    metadata = Metadatum(name; dataset = GLORYSDaily(), date = DateTime(date), region = glorys_box, dir = glorys_dir)
++    path = Downloads.download(metadata)
++    ds = Dataset(path)
++    var = ds[GLORYS_dataset_variable_names[name]]
++    lon, lat = Float64.(ds["longitude"][:]), Float64.(ds["latitude"][:])
++    if "depth" in dimnames(var)
++        data = Float64.(coalesce.(var[:, :, :, 1], NaN))
++        level_depths = Float64.(ds["depth"][:])
++    else
++        data = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, 1] : var[:, :], NaN))
++        level_depths = Float64[]
++    end
++    close(ds)
++    return (; lon, lat, level_depths, data)
++end
++
++glorys_results = []
++glorys_level_depths = Float64[]
++for date in sample_dates
++    uo = read_glorys(:u_velocity, date)
++    vo = read_glorys(:v_velocity, date).data
++    ci = read_glorys(:sea_ice_concentration, date).data
++    lon, lat = uo.lon, uo.lat
++    glorys_levels = findall(≤(max_depth), uo.level_depths)
++    global glorys_level_depths = uo.level_depths[glorys_levels]
++    # Columns wet at every compared level (finite at the deepest one)
++    glorys_columns = [in_region(lon[i], lat[j]) && isfinite(uo.data[i, j, last(glorys_levels)]) for i in eachindex(lon), j in eachindex(lat)]
++    area = [cosd(lat[j]) for i in eachindex(lon), j in eachindex(lat)]
++    ice = glorys_columns .& (clean.(ci) .> 0.15)
++    u_levels = [uo.data[:, :, k] for k in glorys_levels]
++    v_levels = [vo[:, :, k] for k in glorys_levels]
++    push!(glorys_results, speed_profiles(u_levels, v_levels, ice, glorys_columns, area))
++    @info "GLORYS: $date"
++end
++
++#####
++##### Mean profiles by half of the run, and GLORYS's at the model's depths
++#####
++
++halves = (("first half", 1:length(sample_dates) ÷ 2), ("second half", length(sample_dates) ÷ 2 + 1:length(sample_dates)))
++
++function mean_profile(results, key, day_range)
++    profiles = [getproperty(r, key) for r in results[day_range]]
++    out = Float64[]
++    for k in eachindex(first(profiles))
++        finite = filter(isfinite, [p[k] for p in profiles])
++        push!(out, isempty(finite) ? NaN : mean(finite))
++    end
++    return out
++end
++
++# Linear interpolation of a profile given at depths `from` onto depths `to`; NaN outside `from`'s range
++function interpolate_profile(profile, from, to)
++    out = fill(NaN, length(to))
++    for (m, target) in enumerate(to)
++        k = searchsortedlast(from, target)
++        if 1 ≤ k < length(from)
++            w = (target - from[k]) / (from[k+1] - from[k])
++            out[m] = (1 - w) * profile[k] + w * profile[k+1]
++        elseif k == length(from) && target == from[end]
++            out[m] = profile[end]
++        end
++    end
++    return out
++end
++
++format_speed(x) = isfinite(x) ? @sprintf("%.3f", x) : "—"
++format_ratio(x) = isfinite(x) ? @sprintf("%.2f", x) : "—"
++
++io = IOBuffer()
++println(io, "# $experiment: Greenland Sea speed profile 0–$(round(Int, max_depth)) m, model / GLORYS\n")
++println(io, "Region 65–82°N, 40°W–15°E, columns at least $(round(Int, max_depth)) m deep; ice cells: concentration > 15 %. ",
++            "Area-weighted mean |u| in m/s at each model level centre; GLORYS's mean profile interpolated linearly in depth ",
++            "(— above its 0.5 m level or below its deepest level ≤ $(round(Int, max_depth)) m). Days compared: ",
++            "$(length(sample_dates)), every $every_days days from $(first(sample_dates)).\n")
++println(io, "Columns (mean over the days): model ice $(round(Int, mean(r.ice_cells for r in model_results))), ",
++            "all $(first(model_results).all_cells); GLORYS ice $(round(Int, mean(r.ice_cells for r in glorys_results))), ",
++            "all $(first(glorys_results).all_cells).\n")
++
++summary_profiles = Dict()
++for (period_name, day_range) in halves
++    isempty(day_range) && continue
++    println(io, "## $period_name ($(sample_dates[first(day_range)]) – $(sample_dates[last(day_range)]))\n")
++    println(io, "| depth (m) | under ice: model | GLORYS | ratio | all cells: model | GLORYS | ratio |")
++    println(io, "|---|---|---|---|---|---|---|")
++    model_ice = mean_profile(model_results, :ice, day_range)
++    model_all = mean_profile(model_results, :all, day_range)
++    glorys_ice = mean_profile(glorys_results, :ice, day_range)
++    glorys_all = mean_profile(glorys_results, :all, day_range)
++    summary_profiles[period_name] = (; model_ice, model_all, glorys_ice, glorys_all)
++    glorys_ice_at_model = interpolate_profile(glorys_ice, glorys_level_depths, model_level_depths)
++    glorys_all_at_model = interpolate_profile(glorys_all, glorys_level_depths, model_level_depths)
++    for m in eachindex(model_level_depths)
++        println(io, "| ", @sprintf("%.1f", model_level_depths[m]), " | ",
++                format_speed(model_ice[m]), " | ", format_speed(glorys_ice_at_model[m]), " | ",
++                format_ratio(model_ice[m] / glorys_ice_at_model[m]), " | ",
++                format_speed(model_all[m]), " | ", format_speed(glorys_all_at_model[m]), " | ",
++                format_ratio(model_all[m] / glorys_all_at_model[m]), " |")
++    end
++    println(io)
++end
++
++table_text = String(take!(io))
++print(table_text)
++table_file = joinpath(output_dir, "greenland_speed_profile.md")
++write(table_file, table_text)
++@info "Wrote $table_file"
++
++#####
++##### Figure: the profiles (each on its own levels) and the ratio, by half
++#####
++
++fig = Figure(size = (1300, 900))
++for (column, (period_name, _)) in enumerate(halves)
++    haskey(summary_profiles, period_name) || continue
++    profiles = summary_profiles[period_name]
++    ax = Axis(fig[1, column]; title = "$period_name: mean |u|", xlabel = "m/s", ylabel = "depth (m)",
++              yreversed = true, limits = (nothing, (0, max_depth)))
++    lines!(ax, profiles.model_ice, model_level_depths; color = :royalblue, label = "model, under ice")
++    lines!(ax, profiles.glorys_ice, glorys_level_depths; color = :black, label = "GLORYS, under ice")
++    lines!(ax, profiles.model_all, model_level_depths; color = :royalblue, linestyle = :dash, label = "model, all cells")
++    lines!(ax, profiles.glorys_all, glorys_level_depths; color = :black, linestyle = :dash, label = "GLORYS, all cells")
++    column == 1 && axislegend(ax; position = :rb)
++
++    ax_ratio = Axis(fig[2, column]; title = "$period_name: model / GLORYS", xlabel = "ratio", ylabel = "depth (m)",
++                    yreversed = true, limits = (nothing, (0, max_depth)))
++    vlines!(ax_ratio, [1.0]; color = :gray, linestyle = :dot)
++    ice_ratio = profiles.model_ice ./ interpolate_profile(profiles.glorys_ice, glorys_level_depths, model_level_depths)
++    all_ratio = profiles.model_all ./ interpolate_profile(profiles.glorys_all, glorys_level_depths, model_level_depths)
++    lines!(ax_ratio, ice_ratio, model_level_depths; color = :royalblue, label = "under ice")
++    lines!(ax_ratio, all_ratio, model_level_depths; color = :royalblue, linestyle = :dash, label = "all cells")
++    column == 1 && axislegend(ax_ratio; position = :rb)
++end
++Label(fig[0, :], "$experiment: Greenland Sea speed profile"; fontsize = 18)
++
++figure_file = joinpath(figure_dir, "greenland_speed_profile.png")
++save(figure_file, fig)
++@info "Wrote $figure_file"
+-- 
+2.43.0
+
