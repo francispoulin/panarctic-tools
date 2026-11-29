@@ -1,0 +1,111 @@
+From eea09b84bf529ff6abb1958dff73af607ad6b1d0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 17:25:16 -0500
+Subject: [PATCH] net_inflow: review of #938 (empty sides on a rank,
+ parent_bottom_height check, one NetInflow, exterior test)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- adjust_exterior_transport!: `init` for ranks that hold none of the open sides
+- nested_ocean_model: ArgumentError when `net_inflow` is given without `parent_bottom_height`
+- ocean_open_boundary_conditions: build the NetInflow target once for all sides
+- docstring: the exterior shift is a uniform velocity whatever the depth exponent; when a changed
+  `net_inflow` is taken up; `parent_bottom_height` is required
+- test: the shifted depth means carry the target, Σᵢ sᵢ Σ ū H Δ = net_inflow
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvoEuCWoXqDDqAJ6pw8
+---
+ src/NestedModels/nested_ocean_model.jl       |  7 ++++++-
+ src/NestedModels/ocean_boundary_exchanger.jl |  5 +++--
+ src/NestedModels/ocean_open_boundaries.jl    |  3 ++-
+ test/test_nested_ocean_model.jl              | 10 ++++++++++
+ 4 files changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/src/NestedModels/nested_ocean_model.jl b/src/NestedModels/nested_ocean_model.jl
+index 4064b09..0f85aad 100644
+--- a/src/NestedModels/nested_ocean_model.jl
++++ b/src/NestedModels/nested_ocean_model.jl
+@@ -136,7 +136,10 @@ pressure it is forced with (zero when the child has no atmospheric pressure). `n
+ positive into the domain; a number, or a `Ref` to one that a callback may change) pins the net inflow through all open
+ sides together at every barotropic substep and leaves its split between the sides to the Flather condition, as the
+ volume constraints of NEMO and ROMS do; the parent's depth means are shifted by one common velocity so that the exterior
+-transport carries the same net inflow. The pin shifts each column's transport in proportion to
++transport carries the same net inflow (this needs `parent_bottom_height`, which gives the parent's depth means). The
++exterior shift is a uniform velocity on every open side, whatever the depth exponent, and takes up a changed
++`net_inflow` when the bands are next sampled (every child time step); the child's pin takes it up at every substep. The
++pin shifts each column's transport in proportion to
+ `H^net_inflow_depth_exponent`: `0` (default) uniformly per unit length, `1` as a uniform velocity, `1/2` as a uniform
+ shift of the parent's free surface in the Flather condition.
+ 
+@@ -177,6 +180,8 @@ function nested_ocean_model(parent::OceanParent, grid::AbstractGrid;
+     grid = blend_parent_bathymetry(grid, parent_bottom_height, open_sides; width = bathymetry_blend_width, minimum_depth)
+     width = isnothing(relaxation_rate) ? 1 : relaxation_width
+     validate_band_width(grid, open_sides, width, "relaxation_width")
++    isnothing(net_inflow) || !isnothing(parent_bottom_height) ||
++        throw(ArgumentError("`net_inflow` requires `parent_bottom_height`, through which the exterior transport is shifted."))
+     exchanger = OceanBoundaryExchanger(parent, grid, open_sides; width, time, parent_bottom_height, net_inflow)
+ 
+     inverse_barometer_sea_level = parent_includes_inverse_barometer ? nothing : Field{Center, Center, Nothing}(grid)
+diff --git a/src/NestedModels/ocean_boundary_exchanger.jl b/src/NestedModels/ocean_boundary_exchanger.jl
+index 7c28db5..e4b810e 100644
+--- a/src/NestedModels/ocean_boundary_exchanger.jl
++++ b/src/NestedModels/ocean_boundary_exchanger.jl
+@@ -111,8 +111,9 @@ function adjust_exterior_transport!(depth_means, correction::ExteriorNetInflow)
+     sides = keys(depth_means)
+     areas = correction.face_areas
+     arch  = architecture(correction.grid)
+-    Q = all_reduce(+, sum(side -> inflow_sign(side) * sum(Base.parent(depth_means[side].current) .* Base.parent(areas[side])), sides), arch)
+-    A = all_reduce(+, sum(side -> sum(Base.parent(areas[side])), sides), arch)
++    # A rank that holds none of the open sides has `sides = ()`, but still joins the reductions
++    Q = all_reduce(+, sum(side -> inflow_sign(side) * sum(Base.parent(depth_means[side].current) .* Base.parent(areas[side])), sides; init = zero(correction.grid)), arch)
++    A = all_reduce(+, sum(side -> sum(Base.parent(areas[side])), sides; init = zero(correction.grid)), arch)
+     for side in sides
+         Base.parent(depth_means[side].current) .-= inflow_sign(side) * (Q - net_inflow_value(correction.net_inflow)) / A
+     end
+diff --git a/src/NestedModels/ocean_open_boundaries.jl b/src/NestedModels/ocean_open_boundaries.jl
+index 04150c4..84bf665 100644
+--- a/src/NestedModels/ocean_open_boundaries.jl
++++ b/src/NestedModels/ocean_open_boundaries.jl
+@@ -132,6 +132,8 @@ function ocean_open_boundary_conditions(grid, bands;
+                                         normal_velocity_scheme, tangential_velocity_scheme, tracer_scheme)
+ 
+     sides = keys(bands)
++    # One target for all the open sides: NetInflow pins their sum
++    target_transport = isnothing(net_inflow) ? nothing : NetInflow(net_inflow; depth_exponent = net_inflow_depth_exponent)
+     tracer_names = isempty(sides) ? () : filter(name -> name ∉ (:u, :v, :η), keys(first(bands)))
+ 
+     function boundary_value(band, name, side)
+@@ -170,7 +172,6 @@ function ocean_open_boundary_conditions(grid, bands;
+         # Flather is the only route by which the parent's η reaches the child: Chapman on η only radiates.
+         transport = BarotropicBoundaryTransport{dim}(side_bands[normal], depth_mean, face, cell, along)
+         sea_level = with_inverse_barometer(boundary_value(side_bands.η, :η, side), inverse_barometer)
+-        target_transport = isnothing(net_inflow) ? nothing : NetInflow(net_inflow; depth_exponent = net_inflow_depth_exponent)
+         push!(transport_bcs, side => GravityWaveRadiationBoundaryCondition((transport, sea_level); target_transport))
+         push!(η_bcs, side => SurfaceWaveRadiationBoundaryCondition())
+ 
+diff --git a/test/test_nested_ocean_model.jl b/test/test_nested_ocean_model.jl
+index ba2ed68..037d201 100644
+--- a/test/test_nested_ocean_model.jl
++++ b/test/test_nested_ocean_model.jl
+@@ -618,6 +618,16 @@ isdefined(Oceananigans.BoundaryConditions, :NetInflow) &&
+     volume() = (grid = on_architecture(CPU(), child.grid); η = on_architecture(CPU(), child.free_surface.displacement);
+                 sum(η[i, j, size(grid, 3) + 1] * Azᶜᶜᶜ(i, j, 1, grid) for i in 1:size(grid, 1), j in 1:size(grid, 2)))
+ 
++    # The parent's depth means, shifted on construction, carry the target through the open sides too:
++    # Σᵢ sᵢ Σ ū H Δ = net_inflow (without the shift, ~22 Sv)
++    exchanger = model.exchanger
++    face_areas = exchanger.exterior_net_inflow.face_areas
++    exterior = sum(keys(exchanger.depth_means)) do side
++        inflow = side ∈ (:west, :south) ? 1 : -1
++        inflow * sum(Array(Base.parent(exchanger.depth_means[side].current)) .* Array(Base.parent(face_areas[side])))
++    end
++    @test exterior ≈ net_inflow[] rtol = 1e-6
++
+     volume₀ = volume()
+     for _ in 1:3
+         time_step!(model, 60)
+-- 
+2.43.0
+
