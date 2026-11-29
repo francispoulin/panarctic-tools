@@ -2,7 +2,7 @@
 #
 #   julia --project=<environment with Oceananigans on the patch-140 branch> ke_area_checks.jl
 #
-# Frozen states, no time stepping, CPU, about a minute. One periodic channel (32 × 4 × 8, 1000 km × 125 km × 10 km),
+# Frozen states, no time stepping, CPU, about a minute. One periodic channel (32 × 8 × 8, 1000 km × 250 km × 10 km),
 # three bottoms, all inside the bottom level so that no u-face is closed:
 #   whole        : flat bottom at −10 km (no immersed boundary)
 #   smooth cells : partial bottom cells, wet fraction 0.2–0.8 varying as sin(2πx/L)
@@ -29,8 +29,8 @@ using Random
 using Oceananigans.Advection: U_dot_∇u, kinetic_energy_area_correctionᶠᶜᶜ
 using Oceananigans.Operators: Axᶠᶜᶜ, Vᶠᶜᶜ, Δxᶠᶜᶜ
 
-const Nx, Ny, Nz = 32, 4, 8
-const Lx, Ly, H = 1e6, 1.25e5, 1e4
+const Nx, Ny, Nz = 32, 8, 8
+const Lx, Ly, H = 1e6, 2.5e5, 1e4
 
 underlying_grid = RectilinearGrid(CPU(), size=(Nx, Ny, Nz), x=(0, Lx), y=(0, Ly), z=(-H, 0),
                                   halo=(7, 7, 7), topology=(Periodic, Periodic, Bounded))
