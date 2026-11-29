@@ -21,12 +21,13 @@
 # tendency minus the correction, so one environment serves both. Expected: the flux form at round-off; the
 # vector-invariant form never exactly (its WENO upwinding does not conserve momentum even with whole cells), but with
 # the patch partial cells should drop to the whole-cell level, and the work should not change (the correction does
-# none).
+# none). The grid is static, so w at the surface is ∂t η ≠ 0 and the flux form carries momentum out through the surface:
+# its last column is that surface flux, Σ F(Nz+1) / Σ V |G|, which must equal its momentum to round-off.
 
 using Oceananigans
 using Printf
 using Random
-using Oceananigans.Advection: U_dot_∇u, kinetic_energy_area_correctionᶠᶜᶜ
+using Oceananigans.Advection: U_dot_∇u, kinetic_energy_area_correctionᶠᶜᶜ, _advective_momentum_flux_Wu
 using Oceananigans.Operators: Axᶠᶜᶜ, Vᶠᶜᶜ, Δxᶠᶜᶜ
 
 const Nx, Ny, Nz = 32, 8, 8
@@ -84,7 +85,7 @@ end
 println()
 println("Part 2, the model's advection term (WENO): momentum Σ V G / Σ V |G| and work Σ V u G / Σ V |u G|")
 println()
-@printf("%-14s %-32s %14s %14s\n", "bottom", "momentum advection", "momentum", "work")
+@printf("%-14s %-32s %14s %14s %14s\n", "bottom", "momentum advection", "momentum", "work", "surface flux")
 
 for (name, grid) in grids
     for (label, scheme) in [("flux form WENO()", WENO()), ("WENOVectorInvariant()", WENOVectorInvariant())]
@@ -96,6 +97,8 @@ for (name, grid) in grids
         V = [Vᶠᶜᶜ(i, j, k, grid) for (i, j, k) in faces]
         u = [U.u[i, j, k] for (i, j, k) in faces]
 
+        surface_flux = scheme isa WENO ? sum(_advective_momentum_flux_Wu(i, j, Nz+1, grid, advection, U.w, U.u) for i in 1:Nx, j in 1:Ny) : 0.0
+
         variants = if scheme isa WENO
             [(label, G)]
         else
@@ -104,8 +107,10 @@ for (name, grid) in grids
         end
 
         for (variant, tendency) in variants
-            @printf("%-14s %-32s %14.2e %14.2e\n", name, variant,
-                    sum(V .* tendency) / sum(V .* abs.(tendency)), sum(V .* u .* tendency) / sum(V .* abs.(u .* tendency)))
+            momentum_scale = sum(V .* abs.(tendency))
+            @printf("%-14s %-32s %14.2e %14.2e", name, variant,
+                    sum(V .* tendency) / momentum_scale, sum(V .* u .* tendency) / sum(V .* abs.(u .* tendency)))
+            scheme isa WENO ? @printf(" %14.2e\n", surface_flux / momentum_scale) : println()
         end
     end
 end
