@@ -1,0 +1,347 @@
+From 521e00ae640c6a90533604bd0070e87bed8c2ba0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 15:03:10 -0500
+Subject: [PATCH] Add analysis/greenland_ice_budget.jl: Greenland Sea ice
+ volume and area budget, model vs GLORYS
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Change of the region's ice volume (Σ A ℵ h) and area (Σ A ℵ) split into the
+import across each side (north = Fram Strait, south, east, west), from the
+daily means with upwind fluxes on each dataset's own grid, and the residual
+(freezing − melt, ridging for area). Tells whether the Greenland Sea's
+extra ice is carried in or formed there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvoEuCWoXqDDqAJ6pw8
+---
+ analysis/greenland_ice_budget.jl | 316 +++++++++++++++++++++++++++++++
+ 1 file changed, 316 insertions(+)
+ create mode 100644 analysis/greenland_ice_budget.jl
+
+diff --git a/analysis/greenland_ice_budget.jl b/analysis/greenland_ice_budget.jl
+new file mode 100644
+index 0000000..62d4f94
+--- /dev/null
++++ b/analysis/greenland_ice_budget.jl
+@@ -0,0 +1,316 @@
++# Where does the Greenland Sea's extra ice come from? (patch 142) In the 30-day runs the model's Greenland Sea gains
++# about twice GLORYS's ice volume and three times its ice area, while the Central Arctic loses volume. This splits the
++# region's change into what is carried across its sides and what is left over (freezing − melt, and for area also
++# ridging), model against GLORYS:
++#
++#   dV/dt = import across the sides + residual,  V = Σ A ℵ h   (volume, as sea_ice_comparison.jl)
++#   da/dt = import across the sides + residual,  a = Σ A ℵ     (area)
++#
++# Region: as sea_ice_comparison.jl's Greenland Sea (65–82°N, 40°W–15°E, ocean cells). Imports are split by the side
++# crossed, named after where the cell outside lies: north (φ > 82°N: Fram Strait and the Wandel Sea, ~Kwok's 81°N
++# gate), south (φ < 65°N: Denmark Strait and east of Iceland), east (λ ≥ 15°E: north of Svalbard, Barents opening),
++# west (λ < 40°W).
++#
++# Model: on its own C grid, from the daily averages of h, ℵ (cell centres) and uᵢ, vᵢ (faces): the flux across a face
++# is u × face length × the upwind cell's ℵh (or ℵ). GLORYS: on its own 1/12° grid (A grid: usi, vsi at the centres),
++# the face velocity the mean of the two cells', the same upwind product, from its daily means (sithick, siconc, usi,
++# vsi; every day: the budget needs them all). Changes between consecutive daily means are matched with the trapezoidal
++# import over the same day.
++#
++# Caveats: fluxes from daily means miss the within-day covariance of u and ℵh, and the model's own advection is
++# incremental remapping, not this upwind estimate: the model's residual holds that error as well as its thermodynamics.
++# GLORYS assimilates ice concentration, so its residual also holds the assimilation increments.
++#
++#   julia --project=. analysis/greenland_ice_budget.jl config_sep2005_30d_nemo_nz100_stress_core_all.toml
++#
++# Downloads GLORYS's daily sithick, siconc, usi, vsi over the whole-domain sea-ice box (the one the hindcast's open
++# sides use, so existing files are reused where they exist). Writes greenland_ice_budget.md to output_dir and
++# greenland_ice_budget.png to figure_dir. CPU, no GPU.
++
++include("../config.jl")
++
++using NumericalEarth, Oceananigans, Dates, JLD2, Printf, Statistics, CairoMakie
++using Oceananigans.Operators: Azᶜᶜᶜ, Δxᶜᶠᶜ, Δyᶠᶜᶜ
++using Oceananigans.OutputReaders: OnDisk
++using CopernicusMarine   # enables the GLORYS download extension
++using NumericalEarth.DataWrangling: BoundingBox, Metadatum, NCDatasets, Downloads, default_download_directory
++using NumericalEarth.DataWrangling.GLORYS: GLORYSDaily, GLORYS_dataset_variable_names
++using .NCDatasets: Dataset
++
++start_date = DateTime(config["time"]["start_date"])
++glorys_dir = isempty(data_dir) ? default_download_directory(GLORYSDaily()) : data_dir
++glorys_box = BoundingBox(longitude = (-180.0, 180.0), latitude = (43.4, 90.0))
++earth_radius = 6371e3
++
++in_region(λ, φ) = 65 ≤ φ ≤ 82 && -40 ≤ λ < 15
++side_names = ("north", "south", "east", "west")
++side_of(λ, φ) = φ > 82 ? "north" : φ < 65 ? "south" : λ ≥ 15 ? "east" : "west"
++
++clean(x) = ifelse(isfinite(x), Float64(x), 0.0)
++
++#####
++##### Fluxes across the region's sides, on any logically rectangular grid
++#####
++
++# Fx[i, j]: flux across the face between cells (i-1, j) and (i, j), positive towards i; Fy[i, j] likewise in j.
++# region: the region's cells; side: the side name of each cell (used for the cell outside). Returns the import into
++# the region by side (units of the fluxes).
++function side_imports(Fx, Fy, region, side)
++    imports = Dict(name => 0.0 for name in side_names)
++    N1, N2 = size(region)
++    for j in 1:N2, i in 2:N1
++        inside_left, inside_right = region[i-1, j], region[i, j]
++        inside_left == inside_right && continue
++        if inside_right
++            imports[side[i-1, j]] += Fx[i, j]
++        else
++            imports[side[i, j]] -= Fx[i, j]
++        end
++    end
++    for j in 2:N2, i in 1:N1
++        inside_below, inside_above = region[i, j-1], region[i, j]
++        inside_below == inside_above && continue
++        if inside_above
++            imports[side[i, j-1]] += Fy[i, j]
++        else
++            imports[side[i, j]] -= Fy[i, j]
++        end
++    end
++    return imports
++end
++
++upwind(U, q_left, q_right) = U > 0 ? U * q_left : U * q_right
++
++#####
++##### The model: grid, region, face lengths
++#####
++
++grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++Nx, Ny, Nz = size(grid)
++ug = grid.underlying_grid
++bottom_height = grid.immersed_boundary.bottom_height
++model_ocean = [-Float64(bottom_height[i, j, 1]) > 0 for i in 1:Nx, j in 1:Ny]
++λ = mod.(Array(λnodes(ug, Center(), Center(), Center())) .+ 180, 360) .- 180
++φ = Array(φnodes(ug, Center(), Center(), Center()))
++model_region = [model_ocean[i, j] && in_region(λ[i, j], φ[i, j]) for i in 1:Nx, j in 1:Ny]
++model_side = [side_of(λ[i, j], φ[i, j]) for i in 1:Nx, j in 1:Ny]
++model_area = [Azᶜᶜᶜ(i, j, 1, ug) for i in 1:Nx, j in 1:Ny]
++face_length_x = [Δyᶠᶜᶜ(i, j, 1, ug) for i in 1:Nx, j in 1:Ny]   # west face of cell (i, j)
++face_length_y = [Δxᶜᶠᶜ(i, j, 1, ug) for i in 1:Nx, j in 1:Ny]   # south face of cell (i, j)
++
++# Interior of a saved 2-D array, with or without halos; for face fields, faces 1:N (west / south of each cell)
++function interior_part(a)
++    a = ndims(a) == 3 ? a[:, :, 1] : a
++    hx, hy = (size(a, 1) - Nx) ÷ 2, (size(a, 2) - Ny) ÷ 2
++    return Float64.(a[hx+1:hx+Nx, hy+1:hy+Ny])
++end
++
++function model_fluxes(uᵢ, vᵢ, q)
++    Fx = zeros(Nx, Ny)
++    Fy = zeros(Nx, Ny)
++    for j in 1:Ny, i in 2:Nx
++        model_ocean[i-1, j] && model_ocean[i, j] || continue
++        Fx[i, j] = face_length_x[i, j] * upwind(clean(uᵢ[i, j]), q[i-1, j], q[i, j])
++    end
++    for j in 2:Ny, i in 1:Nx
++        model_ocean[i, j-1] && model_ocean[i, j] || continue
++        Fy[i, j] = face_length_y[i, j] * upwind(clean(vᵢ[i, j]), q[i, j-1], q[i, j])
++    end
++    return Fx, Fy
++end
++
++# One day: volume and area in the region, and their imports by side (m³, m², per second)
++function model_day(h, ℵ, uᵢ, vᵢ)
++    ℵc = clamp.(clean.(ℵ), 0, 1)
++    volume_per_area = ℵc .* clean.(h)
++    volume = sum(model_area[model_region] .* volume_per_area[model_region])
++    ice_area = sum(model_area[model_region] .* ℵc[model_region])
++    volume_imports = side_imports(model_fluxes(uᵢ, vᵢ, volume_per_area)..., model_region, model_side)
++    area_imports = side_imports(model_fluxes(uᵢ, vᵢ, ℵc)..., model_region, model_side)
++    return (; volume, ice_area, volume_imports, area_imports)
++end
++
++sea_ice_file = joinpath(output_dir, "arctic_sea_ice.jld2")
++window_days = config["output"]["average_hours"] / 24
++model_results = []
++model_mid_days = Float64[]
++jldopen(sea_ice_file) do f
++    iterations = sort(filter(!=("serialized"), keys(f["timeseries/t"])), by = s -> parse(Int, s))
++    iterations = filter(n -> parse(Int, n) > 0, iterations)   # the averages, not the initial state
++    for n in iterations
++        fields = [interior_part(f["timeseries/$name/$n"]) for name in ("h", "ℵ", "uᵢ", "vᵢ")]
++        push!(model_results, model_day(fields...))
++        push!(model_mid_days, f["timeseries/t/$n"] / 86400 - window_days / 2)
++    end
++end
++@info @sprintf("Model: %d daily averages, mid-days %.1f to %.1f", length(model_results), first(model_mid_days), last(model_mid_days))
++
++#####
++##### GLORYS: daily means on its own grid, cut to a box around the region
++#####
++
++function read_glorys(name, date)
++    metadata = Metadatum(name; dataset = GLORYSDaily(), date = DateTime(date), region = glorys_box, dir = glorys_dir)
++    path = Downloads.download(metadata)
++    ds = Dataset(path)
++    var = ds[GLORYS_dataset_variable_names[name]]
++    lon, lat = Float64.(ds["longitude"][:]), Float64.(ds["latitude"][:])
++    data = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, 1] : var[:, :], NaN))
++    close(ds)
++    return (; lon, lat, data)
++end
++
++glorys_days = [round(Int, d - 0.5) for d in model_mid_days]   # the same days as the model's averages
++first_field = read_glorys(:sea_ice_concentration, start_date + Day(first(glorys_days)))
++cut_i = findall(x -> -50 ≤ x ≤ 25, first_field.lon)
++cut_j = findall(y -> 60 ≤ y ≤ 86, first_field.lat)
++glorys_lon, glorys_lat = first_field.lon[cut_i], first_field.lat[cut_j]
++Δλ = deg2rad(glorys_lon[2] - glorys_lon[1])
++Δφ = deg2rad(glorys_lat[2] - glorys_lat[1])
++glorys_area = [earth_radius^2 * cosd(glorys_lat[j]) * Δλ * Δφ for i in eachindex(glorys_lon), j in eachindex(glorys_lat)]
++glorys_face_x = earth_radius * Δφ                                                           # every west face
++glorys_face_y = [earth_radius * cosd(glorys_lat[j] - rad2deg(Δφ) / 2) * Δλ for j in eachindex(glorys_lat)]   # south faces
++glorys_wet = isfinite.(first_field.data[cut_i, cut_j])
++glorys_region = [glorys_wet[i, j] && in_region(glorys_lon[i], glorys_lat[j]) for i in eachindex(glorys_lon), j in eachindex(glorys_lat)]
++# The region must be fixed in time: siconc is expected to be 0 over open water and missing only over land
++open_water_cells = count(x -> x == 0, first_field.data[cut_i, cut_j][glorys_region])
++open_water_cells == 0 && @warn "GLORYS siconc has no zeros in the region: open water may be masked, the region would change with the ice"
++@info "GLORYS region: $(count(glorys_region)) cells, $open_water_cells of them open water on the first day"
++glorys_side = [side_of(glorys_lon[i], glorys_lat[j]) for i in eachindex(glorys_lon), j in eachindex(glorys_lat)]
++
++function glorys_fluxes(u, v, q)
++    N1, N2 = size(q)
++    Fx = zeros(N1, N2)
++    Fy = zeros(N1, N2)
++    for j in 1:N2, i in 2:N1
++        glorys_wet[i-1, j] && glorys_wet[i, j] || continue
++        Fx[i, j] = glorys_face_x * upwind((clean(u[i-1, j]) + clean(u[i, j])) / 2, q[i-1, j], q[i, j])
++    end
++    for j in 2:N2, i in 1:N1
++        glorys_wet[i, j-1] && glorys_wet[i, j] || continue
++        Fy[i, j] = glorys_face_y[j] * upwind((clean(v[i, j-1]) + clean(v[i, j])) / 2, q[i, j-1], q[i, j])
++    end
++    return Fx, Fy
++end
++
++glorys_results = []
++for model_day_number in glorys_days
++    date = start_date + Day(model_day_number)
++    h  = read_glorys(:sea_ice_thickness, date).data[cut_i, cut_j]
++    ℵc = clamp.(clean.(read_glorys(:sea_ice_concentration, date).data[cut_i, cut_j]), 0, 1)
++    u  = read_glorys(:sea_ice_u_velocity, date).data[cut_i, cut_j]
++    v  = read_glorys(:sea_ice_v_velocity, date).data[cut_i, cut_j]
++    volume_per_area = ℵc .* clean.(h)
++    volume = sum(glorys_area[glorys_region] .* volume_per_area[glorys_region])
++    ice_area = sum(glorys_area[glorys_region] .* ℵc[glorys_region])
++    volume_imports = side_imports(glorys_fluxes(u, v, volume_per_area)..., glorys_region, glorys_side)
++    area_imports = side_imports(glorys_fluxes(u, v, ℵc)..., glorys_region, glorys_side)
++    push!(glorys_results, (; volume, ice_area, volume_imports, area_imports))
++    @info "GLORYS: $(Date(date))"
++end
++
++#####
++##### Budgets: changes between consecutive daily means against the trapezoidal import over the same day
++#####
++
++# results: one per daily mean; mid_days: their times (days). Cumulative series (from the first mean) of the change,
++# the import by side and in total, and the residual, for :volume (key_imports = :volume_imports) or :ice_area.
++function budget(results, mid_days, key, key_imports)
++    N = length(results)
++    change = zeros(N)
++    imports = Dict(name => zeros(N) for name in side_names)
++    for k in 2:N
++        Δt = (mid_days[k] - mid_days[k-1]) * 86400
++        change[k] = getproperty(results[k], key) - getproperty(results[1], key)
++        for name in side_names
++            step_import = (getproperty(results[k-1], key_imports)[name] + getproperty(results[k], key_imports)[name]) / 2 * Δt
++            imports[name][k] = imports[name][k-1] + step_import
++        end
++    end
++    total_import = sum(imports[name] for name in side_names)
++    return (; change, imports, total_import, residual = change .- total_import)
++end
++
++glorys_mid_days = glorys_days .+ 0.5
++budgets = Dict(
++    ("model", :volume)  => budget(model_results, model_mid_days, :volume, :volume_imports),
++    ("model", :area)    => budget(model_results, model_mid_days, :ice_area, :area_imports),
++    ("GLORYS", :volume) => budget(glorys_results, glorys_mid_days, :volume, :volume_imports),
++    ("GLORYS", :area)   => budget(glorys_results, glorys_mid_days, :ice_area, :area_imports))
++
++#####
++##### Table: totals over the run's halves and the whole run (km³ for volume, 10³ km² for area: both 1e9 of SI)
++#####
++
++N = length(model_results)
++middle = N ÷ 2 + 1
++periods = (("first half", 1, middle), ("second half", middle, N), ("whole run", 1, N))
++in_units(x) = x / 1e9
++format_amount(x) = isfinite(x) ? @sprintf("%.0f", in_units(x)) : "—"
++
++io = IOBuffer()
++println(io, "# $experiment: Greenland Sea ice budget, model / GLORYS\n")
++println(io, "Region 65–82°N, 40°W–15°E (ocean cells). Volume Σ A ℵ h in km³, area Σ A ℵ in 10³ km². Import across each ",
++            "side (positive into the region), from daily means with upwind ℵh; residual = change − import (freezing − ",
++            "melt; for area also ridging; plus the flux estimate's error; for GLORYS also assimilation). Daily means from ",
++            "mid-day $(first(model_mid_days)) to $(last(model_mid_days)).\n")
++for (quantity, key, start_key) in (("Volume (km³)", :volume, :volume), ("Area (10³ km²)", :area, :ice_area))
++    println(io, "## $quantity\n")
++    println(io, "| Period | at start | change | north | south | east | west | import | residual |")
++    println(io, "|---|---|---|---|---|---|---|---|---|")
++    for (period_name, k1, k2) in periods
++        cells = String[]
++        push!(cells, join((format_amount(getproperty(model_results[k1], start_key)),
++                           format_amount(getproperty(glorys_results[k1], start_key))), " / "))
++        for column in (:change, (:imports, "north"), (:imports, "south"), (:imports, "east"), (:imports, "west"),
++                       :total_import, :residual)
++            pair = String[]
++            for source in ("model", "GLORYS")
++                b = budgets[(source, key)]
++                series = column isa Symbol ? getproperty(b, column) : b.imports[column[2]]
++                push!(pair, format_amount(series[k2] - series[k1]))
++            end
++            push!(cells, join(pair, " / "))
++        end
++        println(io, "| $period_name | ", join(cells, " | "), " |")
++    end
++    println(io)
++end
++
++# Rates through the north side, for comparison with published Fram Strait fluxes
++run_seconds = (model_mid_days[N] - model_mid_days[1]) * 86400
++for source in ("model", "GLORYS")
++    north_volume = budgets[(source, :volume)].imports["north"][N]
++    north_area = budgets[(source, :area)].imports["north"][N]
++    println(io, @sprintf("%s, north side (Fram Strait): %.1f km³/day, %.1f 10³ km²/day of ice into the region (mean over the run)",
++                         source, in_units(north_volume) / (run_seconds / 86400), in_units(north_area) / (run_seconds / 86400)))
++    println(io)
++end
++
++table_text = String(take!(io))
++print(table_text)
++table_file = joinpath(output_dir, "greenland_ice_budget.md")
++write(table_file, table_text)
++@info "Wrote $table_file"
++
++#####
++##### Figure: cumulative change, import (total and north) and residual, volume and area
++#####
++
++fig = Figure(size = (1300, 550))
++for (column, (key, ylabel)) in enumerate(((:volume, "volume (km³)"), (:area, "area (10³ km²)")))
++    ax = Axis(fig[1, column]; title = "cumulative from day $(first(model_mid_days))", xlabel = "day of the run", ylabel)
++    for (source, color, mid) in (("model", :royalblue, model_mid_days), ("GLORYS", :black, glorys_mid_days))
++        b = budgets[(source, key)]
++        lines!(ax, mid, in_units.(b.change); color, linewidth = 3, label = "$source: change")
++        lines!(ax, mid, in_units.(b.total_import); color, linestyle = :dash, label = "$source: import")
++        lines!(ax, mid, in_units.(b.imports["north"]); color, linestyle = :dot, label = "$source: import, north")
++        lines!(ax, mid, in_units.(b.residual); color, linestyle = :dashdot, label = "$source: residual")
++    end
++    column == 2 && Legend(fig[1, 3], ax; framevisible = false)
++end
++Label(fig[0, :], "$experiment: Greenland Sea ice budget"; fontsize = 18)
++
++figure_file = joinpath(figure_dir, "greenland_ice_budget.png")
++save(figure_file, fig)
++@info "Wrote $figure_file"
+-- 
+2.43.0
+
