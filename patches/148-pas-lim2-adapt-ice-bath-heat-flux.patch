@@ -1,0 +1,37 @@
+From e7750769d1d89490563f5e63cfb104d82e2cad5d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 20:45:57 -0500
+Subject: [PATCH] sea_ice_lim2.jl: adapt IceBathHeatFlux to the GPU (smoke test
+ of patch 145 failed to compile)
+
+NumericalEarth's IceBathHeatFlux has no Adapt.adapt_structure, so its friction
+velocity (ClampedDragFrictionVelocity, holding the ice and ocean velocity
+fields) was passed to _compute_sea_ice_ocean_fluxes! unadapted and the GPU
+kernel did not compile. Adapt it as NumericalEarth adapts ThreeEquationHeatFlux.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvoEuCWoXqDDqAJ6pw8
+---
+ sea_ice_lim2.jl | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/sea_ice_lim2.jl b/sea_ice_lim2.jl
+index 298b574..5e7a418 100644
+--- a/sea_ice_lim2.jl
++++ b/sea_ice_lim2.jl
+@@ -79,6 +79,12 @@ Adapt.adapt_structure(to, f::ClampedDragFrictionVelocity) =
+     return clamp(sqrt(f.drag_coefficient * Δ²), f.minimum_friction_velocity, f.maximum_friction_velocity)
+ end
+ 
++# NumericalEarth's IceBathHeatFlux has no Adapt method (ThreeEquationHeatFlux has one), so a friction velocity that
++# holds fields reached the GPU kernel as CPU-side Fields: "GPU compilation of … _compute_sea_ice_ocean_fluxes!" (patch
++# 148; smoke test of 29 Nov). Same on NumericalEarth main: worth an upstream fix.
++Adapt.adapt_structure(to, f::IceBathHeatFlux) =
++    IceBathHeatFlux(f.heat_transfer_coefficient, Adapt.adapt(to, f.friction_velocity))
++
+ function lim2_heat_flux(sea_ice, ocean_model)
+     uⁱ, vⁱ = sea_ice.model.velocities.u, sea_ice.model.velocities.v
+     Cᴰ = sea_ice.model.dynamics.external_momentum_stresses.bottom.Cᴰ
+-- 
+2.43.0
+
