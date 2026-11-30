@@ -1,0 +1,873 @@
+From a3683fc1abb71864f8b8891da76a90a05fbe7564 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 10:38:30 -0500
+Subject: [PATCH] Sea-ice diagnostics: a family of the validation, with GLORYS
+ and the NOAA/NSIDC CDR
+
+The first new family of diagnostics after the contents and profiles (#56, item (a)), in the
+layout of validation/README.md:
+
+- diagnostics/sea_ice.jl: area, extent, volume, thickness (volume / area) and ice speed
+  (mean and 95th percentile over the cells with ice) of each region of the region sets, from
+  2-D concentration, thickness and speed on any grid; readers of the model's saved sea ice.
+- analysis/sea_ice_diagnostics.jl: a run's sea ice, every average (sea_ice_<set>.jld2), and its
+  concentration against the NOAA/NSIDC CDR's on the same columns (sea_ice_cdr_<set>.jld2).
+- validation/glorys.jl: glorys_sea_ice_diagnostics!, GLORYS's sea ice on its own cells (daily
+  siconc, sithick, usi, vsi), in <validation_dir>/GLORYS/sea_ice/; run by
+  analysis/validation_diagnostics.jl GLORYS with the contents.
+- validation/noaa_cdr.jl: the NOAA/NSIDC CDR v4 daily concentration (25 km), downloaded from
+  NCEI into <validation_dir>/NOAA_CDR/raw and mapped onto a run's columns (with a check of the
+  projection against the file's latitudes; the pole hole and coasts left out of both).
+- plotting/sea_ice.jl: extent, area, volume, thickness and speed by region, run(s) / GLORYS /
+  CDR, and for one run a table of means by region and by month.
+- validation.toml [sea_ice] (extent threshold 0.15; the datasets every 5 calendar days) and
+  [datasets.NOAA_CDR]; compare_with_validation.jl runs the new steps; README.
+
+From the scripts written for the Sep 2005 runs on our test branch (sea_ice_comparison.jl,
+sea_ice_observations.jl), moved to the PAN and TSAR regions and to each dataset's own grid.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Abhhvn5xfanAmvhG95b6cH
+---
+ analysis/compare_with_validation.jl |  20 +++-
+ analysis/sea_ice_diagnostics.jl     | 116 +++++++++++++++++++
+ analysis/validation_diagnostics.jl  |  13 ++-
+ config.jl                           |   3 +
+ diagnostics/sea_ice.jl              |  90 +++++++++++++++
+ plotting/runs.jl                    |   3 +-
+ plotting/sea_ice.jl                 | 166 ++++++++++++++++++++++++++++
+ validation.toml                     |  11 ++
+ validation/README.md                |  29 +++--
+ validation/glorys.jl                |  42 +++++++
+ validation/noaa_cdr.jl              | 126 +++++++++++++++++++++
+ validation_config.jl                |  11 +-
+ 12 files changed, 610 insertions(+), 20 deletions(-)
+ create mode 100644 analysis/sea_ice_diagnostics.jl
+ create mode 100644 diagnostics/sea_ice.jl
+ create mode 100644 plotting/sea_ice.jl
+ create mode 100644 validation/noaa_cdr.jl
+
+diff --git a/analysis/compare_with_validation.jl b/analysis/compare_with_validation.jl
+index 1681cfd..32bd0f6 100644
+--- a/analysis/compare_with_validation.jl
++++ b/analysis/compare_with_validation.jl
+@@ -8,11 +8,13 @@
+ #
+ # Runs only the steps whose results are missing or out of date, each with its own script (which can also be run alone):
+ #   1. the validation datasets' contents and profiles, if not there yet (analysis/validation_diagnostics.jl WOA23)
+-#   2. GLORYS on the run's days: contents and profiles (of its daily or monthly means, validation.toml) and transports
+-#      (analysis/validation_diagnostics.jl GLORYS --run)
+-#   3. the run's contents and profiles, if missing or older than its output (analysis/ocean_diagnostics.jl)
+-#   4. the figures (in figure_dir): plotting/ocean_content.jl, plotting/ts_profiles.jl, plotting/gateway_transports.jl,
+-#      and analysis/tsubouchi_comparison.jl if the run overlaps Tsubouchi et al.'s Sep 2005 - Aug 2006
++#   2. GLORYS on the run's days: contents and profiles (of its daily or monthly means, validation.toml), sea ice (on the
++#      days of [sea_ice] every_days) and transports (analysis/validation_diagnostics.jl GLORYS --run)
++#   3. the run's contents and profiles, if missing or older than its output (analysis/ocean_diagnostics.jl), and its sea
++#      ice, with the NOAA/NSIDC CDR's on the same columns (analysis/sea_ice_diagnostics.jl)
++#   4. the figures (in figure_dir): plotting/ocean_content.jl, plotting/ts_profiles.jl, plotting/sea_ice.jl,
++#      plotting/gateway_transports.jl, and analysis/tsubouchi_comparison.jl if the run overlaps Tsubouchi et al.'s
++#      Sep 2005 - Aug 2006
+ # With several runs, all four steps are done for each run (its own figures), and then the regional figures show them all
+ # together (in a folder compare_<experiment>_<experiment>... in the figure folder). Needs no GPU. Each step is a separate Julia process, so a
+ # step that fails leaves the results of the others.
+@@ -36,7 +38,7 @@ if length(config_files) > 1
+              $period_options`)
+     end
+     colors = command_line_option("colors")
+-    for script in ("ocean_content.jl", "ts_profiles.jl")
++    for script in ("ocean_content.jl", "ts_profiles.jl", "sea_ice.jl")
+         run(`$(Base.julia_cmd()) --project=$repo $(joinpath(repo, "plotting", script)) $config_files
+              $(isnothing(colors) ? String[] : ["--colors", colors]) $(script == "ts_profiles.jl" ? period_options : String[])`)
+     end
+@@ -62,6 +64,7 @@ haskey(validation["datasets"], "WOA23") &&
+ # 2. GLORYS on the run's days
+ glorys_done = all(has(glorys_folder(), set, glorys_period_name(p))
+                   for set in set_names, p in glorys_periods(run_days)) &&
++              all(isfile(period_file("GLORYS", "sea_ice", set, string(day))) for set in set_names, day in sea_ice_days(run_days)) &&
+               all(isfile(joinpath(glorys_transport_dir(config), "$day.jld2")) for day in run_days)
+ haskey(validation["datasets"], "GLORYS") && !glorys_done &&
+     step("GLORYS on the run's days", "analysis/validation_diagnostics.jl", "GLORYS", "--run", config_file)
+@@ -71,11 +74,16 @@ outdated(file) = !isfile(file) || mtime(file) < mtime(ocean_output_file)
+ isfile(ocean_output_file) || error("No model output $ocean_output_file: run panarctic.jl $config_file first")
+ any(outdated(file(set)) for set in set_names, file in (ocean_content_file, ts_profiles_file)) &&
+     step("The run's contents and profiles", "analysis/ocean_diagnostics.jl", config_file)
++ice_outdated(file) = !isfile(file) || mtime(file) < mtime(sea_ice_output_file)
++isfile(sea_ice_output_file) && any(ice_outdated(sea_ice_file(set)) for set in set_names) &&
++    step("The run's sea ice", "analysis/sea_ice_diagnostics.jl", config_file)
+ 
+ # 4. Figures
+ figures_wanted || exit()
+ step("Content figures", "plotting/ocean_content.jl", config_file)
+ step("Profile figures", "plotting/ts_profiles.jl", config_file, period_options...)
++isfile(sea_ice_output_file) ? step("Sea-ice figures", "plotting/sea_ice.jl", config_file) :
++                              @info "No sea-ice output ($sea_ice_output_file): no sea-ice figures"
+ isfile(transport_output_file) ? step("Gateway transports", "plotting/gateway_transports.jl", config_file) :
+                                 @info "No online transports ($transport_output_file): no gateway figure"
+ first(run_days) < Date(2006, 9, 1) && last(run_days) ≥ Date(2005, 9, 5) &&
+diff --git a/analysis/sea_ice_diagnostics.jl b/analysis/sea_ice_diagnostics.jl
+new file mode 100644
+index 0000000..c0e3b41
+--- /dev/null
++++ b/analysis/sea_ice_diagnostics.jl
+@@ -0,0 +1,116 @@
++# A run's sea ice by region (diagnostics/sea_ice.jl): area, extent, volume, thickness and speed of every saved average,
++# and, with [datasets.NOAA_CDR] in validation.toml, its concentration against the NOAA/NSIDC CDR's on the same columns.
++#
++#   julia +1.13 --project=. analysis/sea_ice_diagnostics.jl [config.toml]
++#
++# Reads arctic_sea_ice.jld2 (h, ℵ, uᵢ, vᵢ) and the grid saved with arctic_ocean.jld2 from `output_dir`, and writes, for
++# each region set of validation.toml (e.g. _pan, _tsar), to `diagnostics_dir` (paths.toml; by default output_dir):
++#   sea_ice_<set>.jld2      every average (the first output, the initial state, is left out), with "dates", the start of
++#                           each averaging window
++#   sea_ice_cdr_<set>.jld2  the model's and the observed area and extent on the days of validation.toml [sea_ice]
++#                           every_days, over the columns where the observation is valid (outside the pole hole and the
++#                           coasts); only for daily averages, and for the days the record has. Downloads the observed days
++#                           that are missing (validation/noaa_cdr.jl).
++# Runs on the CPU. The ice velocity is saved on cell faces and taken at the centres (the mean of each cell's two faces);
++# the speed is the same on the model's curvilinear grid as in geographic directions.
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../diagnostics/sea_ice.jl")
++include("../validation/noaa_cdr.jl")
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Grids: λnode, φnode
++using Dates, JLD2, Printf
++
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: run panarctic.jl $config_file first")
++
++settings = sea_ice_settings(validation)
++grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid   # the sea ice is on the same horizontal grid
++Nx, Ny = size(grid)[1:2]
++area = cell_areas(grid)
++sets = [region_masks(grid; set) for set in region_set_names(validation)]
++
++# The saved averages: their iterations (keys) and times (s); each covers the `average_hours` before its time, and model
++# time 0 is 00:00 on start_date
++iterations, times = jldopen(sea_ice_output_file) do file
++    keys_ = sort(filter(!=("serialized"), keys(file["timeseries/t"])), by = s -> parse(Int, s))
++    keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
++end
++averages = findall(>(0), times)
++isempty(averages) && error("No averages in $sea_ice_output_file yet")
++average_hours = config["output"]["average_hours"]
++window = Millisecond(round(Int, average_hours * 3600_000))
++start  = DateTime(config["time"]["start_date"])
++window_start(n) = start + Millisecond(round(Int, 1000 * times[n])) - window
++dates = window_start.(averages)
++
++saved(file, name, n) = file["timeseries/$name/$(iterations[n])"]
++
++# ## The run's statistics, every average
++
++results = jldopen(sea_ice_output_file) do file
++    map(averages) do n
++        ℵ = saved_centres(saved(file, "ℵ", n), Nx, Ny)
++        h = saved_centres(saved(file, "h", n), Nx, Ny)
++        speed = saved_ice_speed(saved(file, "uᵢ", n), saved(file, "vᵢ", n), Nx, Ny)
++        [sea_ice_statistics(area, ℵ, h, speed, regions; settings...) for regions in sets]
++    end
++end
++@info @sprintf("Sea ice of %d averages, %s to %s", length(averages), Date(first(dates)), Date(last(dates) + window))
++
++extra = (; times = times[averages], average_hours)
++for (s, regions) in enumerate(sets)
++    save_diagnostics(sea_ice_file(regions.set), [r[s] for r in results], regions, grid; dates,
++                     settings = sea_ice_file_settings(settings), extra...)
++end
++
++# ## Against the NOAA/NSIDC CDR, on the days of [sea_ice] every_days
++
++function compare_with_cdr()
++    average_hours == 24 || return @info "Averages of $average_hours h, not daily: no comparison with the NOAA/NSIDC CDR"
++    averaged_days = Date.(dates)
++    compared = [n for (n, day) in zip(averages, averaged_days) if day in sea_ice_days([day])]
++    isempty(compared) && return @info "No day of [sea_ice] every_days in the run: no comparison with the NOAA/NSIDC CDR"
++
++    ccc = (Center(), Center(), Center())
++    λ = [λnode(i, j, 1, grid, ccc...) for i in 1:Nx, j in 1:Ny]
++    φ = [φnode(i, j, 1, grid, ccc...) for i in 1:Nx, j in 1:Ny]
++    ocean = reduce((a, b) -> a .| b, (regions.masks[code] for regions in sets for code in regions.codes))
++    cell_x, cell_y = nothing, nothing
++
++    kept, model, observed = Int[], [], []
++    jldopen(sea_ice_output_file) do file
++        for n in compared
++            day = Date(window_start(n))
++            path = cdr_file(day)
++            if isnothing(path)
++                @warn "No NOAA/NSIDC CDR file for $day: left out"
++                continue
++            end
++            observation = read_cdr(path; report = isnothing(cell_x))
++            if isnothing(cell_x)
++                cell_x, cell_y = cdr_columns(observation, λ, φ, ocean)
++            end
++            ℵᵒ = cdr_on_columns(observation, cell_x, cell_y)
++            ℵ  = saved_centres(saved(file, "ℵ", n), Nx, Ny)
++            valid = isfinite.(ℵᵒ)
++            push!(model,    [sea_ice_statistics(area, ℵ,  nothing, nothing, regions; valid, settings...) for regions in sets])
++            push!(observed, [sea_ice_statistics(area, ℵᵒ, nothing, nothing, regions; valid, settings...) for regions in sets])
++            push!(kept, n)
++        end
++    end
++    isempty(kept) && return @warn "No NOAA/NSIDC CDR file for any compared day"
++    @info "Compared with the NOAA/NSIDC CDR on $(length(kept)) days"
++
++    for (s, regions) in enumerate(sets)
++        both = [(; model_area = m[s].area, model_extent = m[s].extent, observed_area = o[s].area,
++                   observed_extent = o[s].extent) for (m, o) in zip(model, observed)]
++        save_diagnostics(sea_ice_cdr_file(regions.set), both, regions, grid; dates = window_start.(kept),
++                         settings = sea_ice_file_settings(settings), times = times[kept], average_hours)
++    end
++end
++
++haskey(validation["datasets"], "NOAA_CDR") ? compare_with_cdr() :
++                                             @info "No [datasets.NOAA_CDR] in validation.toml: no comparison with it"
+diff --git a/analysis/validation_diagnostics.jl b/analysis/validation_diagnostics.jl
+index 4b4b8f7..2b21f97 100644
+--- a/analysis/validation_diagnostics.jl
++++ b/analysis/validation_diagnostics.jl
+@@ -1,8 +1,10 @@
+ # Diagnostics of a validation dataset (validation.toml [datasets]), computed with the same code and settings as a run's,
+ # each on the dataset's own grid: content and T, S profiles (diagnostics/, validation.toml [ocean_content]) over the
+-# columns inside the model domain (domain.jl), kept in <validation_dir>/<dataset>/<family>/<set>/; for
+-# GLORYS with --run also the transports through the run's sections (transports.jl, the config's [transports]), kept in
+-# <validation_dir>/GLORYS/transports/. Both are shared by all runs; what is already there is skipped (the contents
++# columns inside the model domain (domain.jl), kept in <validation_dir>/<dataset>/<family>/<set>/; for GLORYS also its
++# sea ice (diagnostics/sea_ice.jl, validation.toml [sea_ice]) on the days of [sea_ice] every_days, and with --run the
++# transports through the run's sections (transports.jl, the config's [transports]), kept in
++# <validation_dir>/GLORYS/transports/. The NOAA/NSIDC CDR is compared with each run on the run's own columns
++# (analysis/sea_ice_diagnostics.jl), not here. Both are shared by all runs; what is already there is skipped (the contents
+ # are computed again if the settings changed).
+ #
+ #   julia +1.13 --project=. analysis/validation_diagnostics.jl WOA23
+@@ -27,6 +29,7 @@ using Dates
+ include("../domain.jl")
+ include("../diagnostics/ocean_content.jl")
+ include("../diagnostics/ts_profiles.jl")
++include("../diagnostics/sea_ice.jl")
+ include("../validation/glorys.jl")
+ include("../validation/woa23.jl")
+ 
+@@ -52,10 +55,14 @@ end
+ if dataset == "GLORYS"
+     days = glorys_days()
+     glorys_ocean_diagnostics!(days; settings, set_names)
++    glorys_sea_ice_diagnostics!(sea_ice_days(days); settings = sea_ice_settings(validation), set_names,
++                                grid_date = first(days))
+     isnothing(run_config) ? @info("No --run config: no transports (they are through a run's sections)") :
+                             glorys_transports!(days, run_config)
+ elseif dataset == "WOA23"
+     woa23_ocean_diagnostics!(options["decades"]; settings, set_names)
++elseif dataset == "NOAA_CDR"
++    @info "The NOAA/NSIDC CDR is compared with each run on its own columns: analysis/sea_ice_diagnostics.jl <config>"
+ else
+     error("No diagnostics for dataset $dataset yet: add validation/$(lowercase(dataset)).jl and a branch here")
+ end
+diff --git a/config.jl b/config.jl
+index 81736f4..1b1b8d7 100644
+--- a/config.jl
++++ b/config.jl
+@@ -35,3 +35,6 @@ run_diagnostics_dir = isempty(get(paths, "diagnostics_dir", "")) ? output_dir :
+ # by analysis/ocean_diagnostics.jl, for a region set (regions.jl)
+ ocean_content_file(set) = joinpath(run_diagnostics_dir, "ocean_content_$(lowercase(set)).jld2")
+ ts_profiles_file(set)   = joinpath(run_diagnostics_dir, "ts_profiles_$(lowercase(set)).jld2")
++# by analysis/sea_ice_diagnostics.jl: the run's sea ice, and its concentration against the NOAA/NSIDC CDR's
++sea_ice_file(set)       = joinpath(run_diagnostics_dir, "sea_ice_$(lowercase(set)).jld2")
++sea_ice_cdr_file(set)   = joinpath(run_diagnostics_dir, "sea_ice_cdr_$(lowercase(set)).jld2")
+diff --git a/diagnostics/sea_ice.jl b/diagnostics/sea_ice.jl
+new file mode 100644
+index 0000000..360c2b2
+--- /dev/null
++++ b/diagnostics/sea_ice.jl
+@@ -0,0 +1,90 @@
++# Sea-ice area, extent, volume, thickness and speed of the regions of regions.jl, for the model's daily averages
++# (analysis/sea_ice_diagnostics.jl) and for the datasets: GLORYS on its own grid (validation/glorys.jl) and the
++# NOAA/NSIDC passive-microwave concentration on the model's columns (validation/noaa_cdr.jl). It needs only the cells'
++# areas, the regions and 2-D arrays of the concentration ℵ, the thickness h and the ice speed at cell centres, so it
++# runs on any grid.
++#
++# For each region:
++#   area        Σ A ℵ                                                      m²
++#   extent      Σ A over the cells with ℵ > extent_threshold               m²
++#   volume      Σ A ℵ h                                                    m³  (h: the thickness of the ice where there is
++#                                                                                ice, as GLORYS's sithick)
++#   thickness   volume / area: the mean thickness of the ice               m   (NaN without ice)
++#   mean_speed  area-weighted mean of |uᵢ| over the cells with ℵ > extent_threshold    m/s (NaN without such cells)
++#   p95_speed   95th percentile of |uᵢ| over those cells (unweighted)                  m/s
++# ℵ is clamped to [0, 1] and h to h ≥ 0; a cell where ℵ, h or the speed is not a number counts as without ice, unless
++# `valid` is given: then the cells outside `valid` are left out altogether (e.g. the satellite's pole hole and coasts,
++# left out of the model and the observations alike). extent_threshold is validation.toml's [sea_ice] (validation_config.jl),
++# the same for every run and dataset.
++
++@isdefined(region_index) || include("diagnostic_files.jl")
++
++using Statistics: quantile
++
++# The horizontal area (m²) of each column of `grid`
++cell_areas(grid) = [Azᶜᶜᶜ(i, j, 1, grid) for i in 1:size(grid, 1), j in 1:size(grid, 2)]
++
++"""
++    sea_ice_statistics(area, ℵ, h, speed, regions; extent_threshold, valid = nothing)
++
++The statistics above for one time, on the CPU: `area` the columns' areas (cell_areas), `ℵ`, `h` and `speed` 2-D arrays of
++the same size (`h` or `speed` may be `nothing`: then volume and thickness, or the speeds, are NaN), `regions` a set of
++`region_masks`. Returns a `NamedTuple` of vectors (one value per region, in the order of `regions.codes`).
++"""
++function sea_ice_statistics(area, ℵ, h, speed, regions; extent_threshold, valid = nothing)
++    R = length(regions.codes)
++    stats = (area = zeros(R), extent = zeros(R), volume = zeros(R), thickness = fill(NaN, R),
++             mean_speed = fill(NaN, R), p95_speed = fill(NaN, R))
++    number(x) = isfinite(x) ? Float64(x) : 0.0
++    for (r, code) in enumerate(regions.codes)
++        cells = regions.masks[code]
++        isnothing(valid) || (cells = cells .& valid)
++        a  = area[cells]
++        c  = clamp.(number.(ℵ[cells]), 0, 1)
++        ice = c .> extent_threshold
++        stats.area[r]   = sum(a .* c; init = 0.0)
++        stats.extent[r] = sum(a[ice]; init = 0.0)
++        if isnothing(h)
++            stats.volume[r] = NaN
++        else
++            stats.volume[r] = sum(a .* c .* max.(number.(h[cells]), 0); init = 0.0)
++            stats.area[r] > 0 && (stats.thickness[r] = stats.volume[r] / stats.area[r])
++        end
++        if !isnothing(speed) && any(ice)
++            s = number.(speed[cells][ice])
++            stats.mean_speed[r] = sum(a[ice] .* s) / sum(a[ice])
++            stats.p95_speed[r]  = quantile(s, 0.95)
++        end
++    end
++    return stats
++end
++
++# ## The model's saved sea ice (arctic_sea_ice.jld2), read as plain arrays
++#
++# The arrays may or may not carry halos; centre fields have Nx × Ny interior points, face fields one more along their
++# direction on a bounded grid.
++
++# The interior (Nx, Ny) of a saved centre field
++function saved_centres(a, Nx, Ny)
++    a = ndims(a) == 3 ? a[:, :, 1] : a
++    hx, hy = (size(a, 1) - Nx) ÷ 2, (size(a, 2) - Ny) ÷ 2
++    return Float64.(a[hx+1:hx+Nx, hy+1:hy+Ny])
++end
++
++# A saved face field (u on x-faces: dim = 1; v on y-faces: dim = 2) at the cell centres, the mean of the two faces of each
++# cell; the west (south) face alone if the array holds no face beyond the last cell
++function saved_faces_at_centres(a, Nx, Ny, dim)
++    a = ndims(a) == 3 ? a[:, :, 1] : a
++    hx, hy = (size(a, 1) - Nx) ÷ 2, (size(a, 2) - Ny) ÷ 2
++    is, js = hx+1:hx+Nx, hy+1:hy+Ny
++    first_faces = Float64.(a[is, js])
++    next_is, next_js = dim == 1 ? (is .+ 1, js) : (is, js .+ 1)
++    (last(next_is) ≤ size(a, 1) && last(next_js) ≤ size(a, 2)) || return first_faces
++    return (first_faces .+ Float64.(a[next_is, next_js])) ./ 2
++end
++
++# The ice speed at the cell centres from the saved velocities
++saved_ice_speed(uᵢ, vᵢ, Nx, Ny) = hypot.(saved_faces_at_centres(uᵢ, Nx, Ny, 1), saved_faces_at_centres(vᵢ, Nx, Ny, 2))
++
++# The settings written with the statistics
++sea_ice_file_settings(settings) = (; extent_threshold = settings.extent_threshold)
+diff --git a/plotting/runs.jl b/plotting/runs.jl
+index 9729350..f1ce773 100644
+--- a/plotting/runs.jl
++++ b/plotting/runs.jl
+@@ -62,7 +62,8 @@ end
+ # settings against the runs'.
+ function read_dataset(dataset, family, set; same_settings = d -> true)
+     haskey(validation["datasets"], dataset) || return nothing
+-    folder = dataset == "GLORYS" ? glorys_folder() : dataset   # GLORYS's daily or monthly means (validation.toml)
++    # GLORYS's contents and profiles from its daily or monthly means (validation.toml); its sea ice always daily
++    folder = dataset == "GLORYS" && family in ("ocean_content", "ts_profiles") ? glorys_folder() : dataset
+     isfile(regions_file(folder, family, set)) || return nothing
+     base = read_entries(regions_file(folder, family, set))
+     same_settings(base) ||
+diff --git a/plotting/sea_ice.jl b/plotting/sea_ice.jl
+new file mode 100644
+index 0000000..c3a5d11
+--- /dev/null
++++ b/plotting/sea_ice.jl
+@@ -0,0 +1,166 @@
++# One or more runs' sea ice (sea_ice_<set>.jld2, from analysis/sea_ice_diagnostics.jl) against GLORYS's
++# (analysis/validation_diagnostics.jl GLORYS) and the NOAA/NSIDC CDR's (sea_ice_cdr_<set>.jld2, on each run's own
++# columns), one panel per region with ice, for each region set of validation.toml. Writes to `figure_dir` (for several
++# runs, to a folder compare_<experiment>_<experiment>... in the figure folder), for each set (e.g. _pan, _tsar):
++#   sea_ice_extent_<set>.png, sea_ice_area_<set>.png
++#       the run(s) (solid), GLORYS (black) and the NOAA/NSIDC CDR (grey), with each run also on the CDR's columns
++#       (dashed): the satellite's pole hole and the coasts are left out of both, so the dashed line is the one to compare
++#       with the CDR
++#   sea_ice_volume_<set>.png, sea_ice_thickness_<set>.png
++#       the run(s) and GLORYS (the CDR has no thickness)
++#   sea_ice_speed_<set>.png
++#       mean (solid) and 95th-percentile (dotted) ice speed over the cells with more concentration than the threshold
++#   sea_ice_<set>.md (one run only)
++#       means over the run by region, and by month over all the regions of the set: run / GLORYS (/ CDR)
++# Each run's averages are drawn at the middle of their windows, GLORYS's and the CDR's days at noon. GLORYS's regions
++# follow its own coasts, so its values differ from the run's by a small offset as well.
++#
++#   julia +1.13 --project=. analysis/sea_ice_diagnostics.jl [config.toml]
++#   julia +1.13 --project=. plotting/sea_ice.jl [config.toml]
++#   julia +1.13 --project=. plotting/sea_ice.jl config_a.toml config_b.toml ...   (several runs; --colors as in runs.jl)
++
++include("runs.jl")
++
++using Printf
++
++# A run's file `name`_<set>.jld2 in its diagnostics folder (as read_run), which may be missing
++run_file(c, name, set) = joinpath(isempty(get(paths, "diagnostics_dir", "")) ? paths["output_dir"] : paths["diagnostics_dir"],
++                                  get(c, "experiment", ""), "$(name)_$(lowercase(set)).jld2")
++
++finite_mean(x) = (f = filter(isfinite, x); isempty(f) ? NaN : sum(f) / length(f))
++
++for set in region_set_names(validation)
++    runs = read_runs("sea_ice", set)
++    run  = first(runs)
++    all(r.extent_threshold == run.extent_threshold && r.regions_codes == run.regions_codes for r in runs) ||
++        error("The runs' sea ice ($set) was computed with different settings or regions")
++    codes, names = run.regions_codes, run.regions_names
++    R = length(codes)
++
++    start = minimum(r.start for r in runs)   # the time axis: days since the earliest start
++    days(dates) = Dates.value.(dates .- start) ./ 86400_000
++    spans = run_spans(runs)
++    first_day, last_day = minimum(first.(spans)), maximum(last.(spans))
++
++    # GLORYS's days within the runs' span, joined along time: (; dates, area, extent, ...) with (region, day) arrays
++    same_settings(d) = d.extent_threshold == run.extent_threshold
++    glorys_days = filter(p -> first_day ≤ DateTime(only(p.dates)) < last_day,
++                         something(read_dataset("GLORYS", "sea_ice", set; same_settings), []))
++    glorys = isempty(glorys_days) ? nothing :
++             (; dates = [DateTime(only(p.dates)) for p in glorys_days],
++                (q => stack(getfield(p, q)[:, 1] for p in glorys_days)
++                 for q in (:area, :extent, :volume, :thickness, :mean_speed, :p95_speed))...)
++    isnothing(glorys) && @warn "No GLORYS sea ice ($set) for the runs' days: analysis/validation_diagnostics.jl GLORYS --run <config>"
++
++    # Each run's comparison with the NOAA/NSIDC CDR, if it has one
++    cdrs = [isfile(run_file(c, "sea_ice_cdr", set)) ? read_run(c, e, "sea_ice_cdr", set) : nothing
++            for (c, e) in zip(configs, experiments)]
++    all(isnothing, cdrs) && @warn "No comparison with the NOAA/NSIDC CDR ($set): analysis/sea_ice_diagnostics.jl <config>"
++
++    # The regions with ice in a run or in GLORYS
++    has_ice(r) = any(maximum(d.area[r, :]; init = 0.0) > 0 for d in runs) ||
++                 (!isnothing(glorys) && maximum(glorys.area[r, :]; init = 0.0) > 0)
++    shown = filter(has_ice, 1:R)
++    isempty(shown) && (@warn "No sea ice in any region of $set"; continue)
++    n = length(shown)
++
++    function draw(name, label, value; cdr = false, upper = nothing)
++        fig = Figure(size = figure_size(n))
++        for (p, r) in enumerate(shown)
++            ax = Axis(panel(fig, p, n); title = "$(codes[r])  $(names[r])", xlabel = "days since $(Date(start))")
++            for (k, d) in enumerate(runs)
++                label_k = length(runs) == 1 ? "model" : d.experiment
++                lines!(ax, days(d.dates .+ d.window / 2), value(d)[r, :]; color = run_colors[k], label = label_k)
++                isnothing(upper) || lines!(ax, days(d.dates .+ d.window / 2), upper(d)[r, :]; color = run_colors[k],
++                                           linestyle = :dot)
++                if cdr && !isnothing(cdrs[k])
++                    c = cdrs[k]
++                    lines!(ax, days(c.dates .+ Hour(12)), value((; area = c.model_area, extent = c.model_extent))[r, :];
++                           color = run_colors[k], linestyle = :dash, label = "$label_k on the CDR's columns")
++                end
++            end
++            if cdr
++                k = findfirst(!isnothing, cdrs)
++                if !isnothing(k)
++                    c = cdrs[k]
++                    scatterlines!(ax, days(c.dates .+ Hour(12)),
++                                  value((; area = c.observed_area, extent = c.observed_extent))[r, :];
++                                  color = :gray50, markersize = 5, label = "NOAA/NSIDC CDR")
++                end
++            end
++            if !isnothing(glorys)
++                scatterlines!(ax, days(glorys.dates .+ Hour(12)), value(glorys)[r, :]; color = :black, markersize = 5,
++                              label = "GLORYS")
++                isnothing(upper) || scatter!(ax, days(glorys.dates .+ Hour(12)), upper(glorys)[r, :]; color = :black,
++                                             marker = :utriangle, markersize = 6)
++            end
++            p == 1 && axislegend(ax; position = :lb, framevisible = false, merge = true, labelsize = 10)
++        end
++        Label(fig[0, :], "$title, $set regions: $label"; fontsize = 18)
++        file = joinpath(figures, "sea_ice_$(name)_$(lowercase(set)).png")
++        save(file, fig)
++        @info "Wrote $file"
++    end
++
++    draw("extent", "sea-ice extent, concentration > $(run.extent_threshold) (10⁶ km²)", d -> d.extent ./ 1e12; cdr = true)
++    draw("area", "sea-ice area Σ A ℵ (10⁶ km²)", d -> d.area ./ 1e12; cdr = true)
++    draw("volume", "sea-ice volume (10³ km³)", d -> d.volume ./ 1e12)
++    draw("thickness", "mean thickness of the ice, volume / area (m)", d -> d.thickness)
++    draw("speed", "ice speed (m/s): mean, and 95th percentile (dotted; GLORYS ▲)", d -> d.mean_speed;
++         upper = d -> d.p95_speed)
++
++    # ## Table, for one run: means over the run by region, and by month over all the regions of the set
++    length(runs) == 1 || continue
++    cdr = only(cdrs)
++    io = IOBuffer()
++    println(io, "# Sea ice: $title, $set regions\n")
++    println(io, "Run / GLORYS", isnothing(cdr) ? "" : " (/ NOAA/NSIDC CDR, with the run on the CDR's columns)",
++            ". Extent (concentration > $(run.extent_threshold)) and area in 10⁶ km², volume in 10³ km³, thickness ",
++            "(volume / area) in m, speeds in m/s over the cells with ice. GLORYS on the days of [sea_ice] every_days. ",
++            "Means over $(Date(first_day)) to $(Date(last_day)).\n")
++    pair(a, b; format = "%.2f") = Printf.format(Printf.Format(format), a) * " / " *
++                                  (isnothing(b) ? "—" : Printf.format(Printf.Format(format), b))
++    g(q, r) = isnothing(glorys) ? nothing : finite_mean(getfield(glorys, q)[r, :])
++    m(q, r) = finite_mean(getfield(run, q)[r, :])
++    println(io, "| Region | Extent | Area | Volume | Thickness | Mean speed | 95 % speed |",
++            isnothing(cdr) ? "" : " Extent: run on CDR columns / CDR |")
++    println(io, "|---|---|---|---|---|---|---|", isnothing(cdr) ? "" : "---|")
++    for r in shown
++        cells = [pair(m(:extent, r) / 1e12, (x = g(:extent, r); isnothing(x) ? x : x / 1e12)),
++                 pair(m(:area, r) / 1e12,   (x = g(:area, r);   isnothing(x) ? x : x / 1e12)),
++                 pair(m(:volume, r) / 1e12, (x = g(:volume, r); isnothing(x) ? x : x / 1e12)),
++                 pair(m(:thickness, r), g(:thickness, r)),
++                 pair(m(:mean_speed, r), g(:mean_speed, r); format = "%.3f"),
++                 pair(m(:p95_speed, r),  g(:p95_speed, r);  format = "%.3f")]
++        isnothing(cdr) || push!(cells, pair(finite_mean(cdr.model_extent[r, :]) / 1e12, finite_mean(cdr.observed_extent[r, :]) / 1e12))
++        println(io, "| $(codes[r]) $(names[r]) | ", join(cells, " | "), " |")
++    end
++
++    # By month, summed over the regions of the set (for PAN, the whole domain)
++    month_of(dates) = Date.(year.(dates), month.(dates))
++    run_middles = run.dates .+ run.window / 2
++    total(x) = vec(sum(x; dims = 1))
++    println(io, "\n## By month, all $set regions together\n")
++    println(io, "| Month | Extent | Area | Volume |", isnothing(cdr) ? "" : " Extent: run on CDR columns / CDR |")
++    println(io, "|---|---|---|---|", isnothing(cdr) ? "" : "---|")
++    for month_start in unique(month_of(run_middles))
++        in_month(dates) = month_of(dates) .== month_start
++        mean_in(x, dates) = (sel = x[in_month(dates)]; isempty(sel) ? nothing : finite_mean(sel))
++        gm(q) = isnothing(glorys) ? nothing : mean_in(total(getfield(glorys, q)), glorys.dates .+ Hour(12))
++        scaled(x) = isnothing(x) ? x : x / 1e12
++        cells = [pair(mean_in(total(run.extent), run_middles) / 1e12, scaled(gm(:extent))),
++                 pair(mean_in(total(run.area), run_middles) / 1e12,   scaled(gm(:area))),
++                 pair(mean_in(total(run.volume), run_middles) / 1e12, scaled(gm(:volume)))]
++        if !isnothing(cdr)
++            cdr_days = cdr.dates .+ Hour(12)
++            a, b = mean_in(total(cdr.model_extent), cdr_days), mean_in(total(cdr.observed_extent), cdr_days)
++            push!(cells, isnothing(a) ? "—" : pair(a / 1e12, b / 1e12))
++        end
++        println(io, "| $(Dates.format(month_start, "yyyy-mm")) | ", join(cells, " | "), " |")
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figures, "sea_ice_$(lowercase(set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+diff --git a/validation.toml b/validation.toml
+index f1fc673..12cf368 100644
+--- a/validation.toml
++++ b/validation.toml
+@@ -26,3 +26,14 @@ means = "daily"   # the contents and profiles from GLORYS's "daily" or "monthly"
+ # World Ocean Atlas 2023 climatologies on their own 0.25° grid (validation/woa23.jl): each decade's code and the years it
+ # stands for, through which its monthly climatology repeats every year in the plots.
+ decades = { "8594" = [1985, 1994], "95A4" = [1995, 2004], "A5B4" = [2005, 2014], "B5C2" = [2015, 2022] }
++
++[sea_ice]
++# Sea-ice area, extent, volume, thickness and speed of each region (diagnostics/sea_ice.jl), for the runs and the datasets
++extent_threshold = 0.15   # extent: the area of the cells with more concentration than this; also the cells of the speeds
++every_days       = 5      # the days compared with GLORYS's sea ice and the NOAA/NSIDC CDR: every this many days (calendar
++                          # days counted from 2000-01-01, so that all runs share them); the runs' own statistics are daily
++
++[datasets.NOAA_CDR]
++# NOAA/NSIDC Climate Data Record of passive-microwave sea-ice concentration, version 4 (daily, 25 km; validation/noaa_cdr.jl),
++# 1987–present: concentration only (area, extent), compared with each run on the run's own columns where the observation is
++# valid (outside the pole hole and the coasts). Downloaded from NOAA NCEI into <validation_dir>/NOAA_CDR/raw.
+diff --git a/validation/README.md b/validation/README.md
+index e5824a4..000d20c 100644
+--- a/validation/README.md
++++ b/validation/README.md
+@@ -30,8 +30,9 @@ the figure folder. `--colors` (optional) sets the runs' colours, in the order of
+ 
+ | Step | Script | Computes | Kept in | Shared by |
+ |---|---|---|---|---|
+-| 1 | `analysis/validation_diagnostics.jl <dataset>` | a dataset's contents and profiles on its own grid (WOA23 once; GLORYS for the run's days, with its transports through the sections) | `<validation_dir>/<dataset>/` | all runs |
++| 1 | `analysis/validation_diagnostics.jl <dataset>` | a dataset's contents and profiles on its own grid (WOA23 once; GLORYS for the run's days, with its sea ice and its transports through the sections) | `<validation_dir>/<dataset>/` | all runs |
+ | 2 | `analysis/ocean_diagnostics.jl config.toml` | the run's contents and profiles, from its daily averages | `diagnostics_dir` or `output_dir` | this run |
++| 2 | `analysis/sea_ice_diagnostics.jl config.toml` | the run's sea ice, from its daily averages, and its concentration against the NOAA/NSIDC CDR's on the same columns | `diagnostics_dir` or `output_dir` | this run |
+ | 3 | `plotting/*.jl config.toml` | the figures, from the saved results (nothing is recomputed) | `figure_dir` | |
+ 
+ Each step is a script of its own, which can also be run alone, e.g. to compute GLORYS for a whole year ahead of a run
+@@ -41,7 +42,9 @@ in a CPU job, to redo only the figures, or to debug one dataset:
+ julia +1.13 --project=. analysis/validation_diagnostics.jl WOA23
+ julia +1.13 --project=. analysis/validation_diagnostics.jl GLORYS --run config.toml   # or --from 1993-01-01 --to 1993-02-01
+ julia +1.13 --project=. analysis/ocean_diagnostics.jl config.toml
++julia +1.13 --project=. analysis/sea_ice_diagnostics.jl config.toml
+ julia +1.13 --project=. plotting/ocean_content.jl config.toml
++julia +1.13 --project=. plotting/sea_ice.jl config.toml
+ julia +1.13 --project=. plotting/ts_profiles.jl config.toml
+ julia +1.13 --project=. plotting/gateway_transports.jl config.toml
+ julia +1.13 --project=. analysis/tsubouchi_comparison.jl config.toml
+@@ -51,8 +54,9 @@ julia +1.13 --project=. analysis/tsubouchi_comparison.jl config.toml
+ 
+ | Dataset | What | Period | Grid | Gives | Settings |
+ |---|---|---|---|---|---|
+-| GLORYS | Copernicus GLORYS12 reanalysis, daily means (or monthly: `means` in validation.toml) | 1993–present: the run's days | 1/12°, 50 levels | contents, profiles, transports | [validation.toml](../validation.toml) |
++| GLORYS | Copernicus GLORYS12 reanalysis, daily means (or monthly: `means` in validation.toml) | 1993–present: the run's days | 1/12°, 50 levels | contents, profiles, transports; sea ice (daily, every `every_days` of [sea_ice]) | [validation.toml](../validation.toml) |
+ | WOA23 | NOAA World Ocean Atlas 2023, climatologies (Reagan et al., 2024) | 1985–94, 1995–2004, 2005–14, 2015–22 | 0.25°, 102 levels | contents, profiles | [validation.toml](../validation.toml) |
++| NOAA_CDR | NOAA/NSIDC Climate Data Record of passive-microwave sea-ice concentration, v4 (Meier et al.) | 1987–present, daily: the run's days, every `every_days` | 25 km polar stereographic, mapped onto the run's columns | sea-ice area and extent | [validation.toml](../validation.toml) |
+ | Tsubouchi2018 | mooring-based gateway transports (Tsubouchi et al., 2018) | Sep 2005 – Aug 2006, monthly | 4 gateways | transports | [references/](references) |
+ 
+ The gridded datasets (GLORYS, WOA23) go through the model's own code on their own grids, over the part inside the model
+@@ -79,6 +83,8 @@ dataset's grid. `julia +1.13 --project=. plotting/regions.jl config.toml` draws
+ | `{heat,freshwater,salt}_content_<set>.png` | content by region over the run: the run(s), GLORYS, each WOA23 decade |
+ | `{temperature,salinity}_profiles_<set>.png` | mean profiles by region over a period (`--from`, `--to`; by default the runs' days): the run(s), GLORYS, and WOA23's months of that period from the overlapping decade(s) |
+ | `gateway_transports.png` | volume, heat and freshwater through each section: model and GLORYS |
++| `sea_ice_{extent,area,volume,thickness,speed}_<set>.png` | sea ice by region over the run: the run(s), GLORYS, and for extent and area the NOAA/NSIDC CDR (with the run on the CDR's columns, dashed: the pole hole and coasts left out of both) |
++| `sea_ice_<set>.md` (one run) | the same, as means over the run by region and by month |
+ | `tsubouchi_comparison.png`, `tsubouchi_comparison.md` (in `output_dir`) | monthly gateway transports against Tsubouchi et al. (2018), for runs in Sep 2005 – Aug 2006 |
+ 
+ ## Settings and files
+@@ -91,12 +97,15 @@ dataset's grid. `julia +1.13 --project=. plotting/regions.jl config.toml` draws
+   paper's figures), kept in the repo with their source and uncertainty in the header. Anything large or downloadable
+   goes in `validation_dir` instead.
+ - `<validation_dir>/<dataset>/raw/`: downloads and copies of the dataset.
+-- `<validation_dir>/<dataset>/<family>/<set>/`: its diagnostics of one family (`ocean_content`, `ts_profiles`; see
+-  `diagnostics/`), `regions.jld2` and one file per period (a day for GLORYS, a month for GLORYSMonthly, a decade for
+-  WOA23), shared by all runs.
++- `<validation_dir>/<dataset>/<family>/<set>/`: its diagnostics of one family (`ocean_content`, `ts_profiles`,
++  `sea_ice`; see `diagnostics/`), `regions.jld2` and one file per period (a day for GLORYS, a month for GLORYSMonthly,
++  a decade for WOA23; GLORYS's sea ice always a day, in `GLORYS/sea_ice`), shared by all runs.
+   The contents are computed again when their settings change.
+ - `<validation_dir>/GLORYS/transports/<key>/`: GLORYS's transports, a file per day, for one set of sections and reference
+   values (described in its `sections.toml`).
++- `<validation_dir>/NOAA_CDR/raw/`: the observed daily concentration files. The CDR has no sea floor to define the
++  regions with, and its pole hole and coasts must be left out of the model too, so it is compared with each run on the
++  run's columns (`sea_ice_cdr_<set>.jld2` with the run's diagnostics) rather than on a grid of its own.
+ 
+ ## Adding a dataset or a diagnostic
+ 
+@@ -112,7 +121,9 @@ For a new dataset:
+    the table above.
+ 4. Its lines in `plotting/ocean_content.jl` and `plotting/ts_profiles.jl`, read like GLORYS's or WOA23's.
+ 
+-For a new family of diagnostics (e.g. sea ice): its computing file in `diagnostics/`, used for the run and for the
+-datasets alike; its `analysis/` script for a run and its `plotting/` script; the readers of the datasets that give it;
+-and the steps for it in `analysis/compare_with_validation.jl`. (A single list of the families, read by
+-`compare_with_validation.jl` and `validation_diagnostics.jl`, is planned with the first new one.)
++For a new family of diagnostics: its computing file in `diagnostics/`, used for the run and for the datasets alike;
++its `analysis/` script for a run and its `plotting/` script; the readers of the datasets that give it; and the steps
++for it in `analysis/compare_with_validation.jl`. Sea ice is the first such family: `diagnostics/sea_ice.jl`,
++`analysis/sea_ice_diagnostics.jl`, `plotting/sea_ice.jl`, `validation/noaa_cdr.jl`, and `glorys_sea_ice_diagnostics!`
++in `validation/glorys.jl`. (A single list of the families, read by `compare_with_validation.jl` and
++`validation_diagnostics.jl`, is still to do.)
+diff --git a/validation/glorys.jl b/validation/glorys.jl
+index f5474eb..36b4969 100644
+--- a/validation/glorys.jl
++++ b/validation/glorys.jl
+@@ -188,3 +188,45 @@ function glorys_transports!(days, config)
+     end
+     @info "GLORYS transports of $(length(missing_days)) days written to $dir"
+ end
++
++# ## Sea ice
++
++"""
++    glorys_sea_ice_diagnostics!(days; settings, set_names, grid_date = first(days))
++
++GLORYS's sea-ice area, extent, volume, thickness and speed (diagnostics/sea_ice.jl) on each day of `days`, from its
++daily means of siconc, sithick, usi and vsi on its own 1/12° cells (the speed of its eastward and northward ice
++velocity), over the columns inside the model domain (domain.jl), for each region set of `set_names`; kept in
++<validation_dir>/GLORYS/sea_ice/<set>/<day>.jld2 (with the regions once in regions.jld2). Always the daily means (2-D,
++small), whatever [datasets.GLORYS] means is; the cells and regions are those of the contents (glorys_grid of the period
++of `grid_date`: pass the first day of the contents' days, so that no other 3-D file is read). Days already there are
++skipped. Needs domain.jl, diagnostics/sea_ice.jl and validation_config.jl.
++"""
++function glorys_sea_ice_diagnostics!(days; settings, set_names, grid_date = nothing)
++    isempty(days) && return @info "GLORYS sea ice: no day of [sea_ice] every_days in the period"
++    region = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++    grid, _, _ = glorys_grid(region, first(glorys_periods([something(grid_date, first(days))]));
++                             dataset = glorys_means() == "monthly" ? GLORYSMonthly() : GLORYSDaily())
++    within = within_model_domain(grid)
++    sets   = [region_masks(grid; set, within) for set in set_names]
++    for regions in sets
++        save_dataset_regions("GLORYS", "sea_ice", regions, grid; settings = sea_ice_file_settings(settings))
++    end
++    area = cell_areas(grid)
++    Nx, Ny = size(grid)[1:2]
++
++    for date in Date.(days)
++        todo = [regions for regions in sets if !isfile(period_file("GLORYS", "sea_ice", regions.set, string(date)))]
++        isempty(todo) && continue
++        variable(name) = (v = read_glorys(name, GLORYSDaily(), region; date);
++                          size(v.data) == (Nx, Ny) || error("GLORYS's $name ($(size(v.data))) is not on the grid of its deptho ($Nx × $Ny)");
++                          v.data)
++        ℵ = variable(:sea_ice_concentration)
++        h = variable(:sea_ice_thickness)
++        speed = hypot.(variable(:sea_ice_u_velocity), variable(:sea_ice_v_velocity))   # NaN on land and open water
++        for regions in todo
++            result = sea_ice_statistics(area, ℵ, h, speed, regions; settings...)
++            save_dataset_period("GLORYS", "sea_ice", regions.set, string(date), [result]; dates = [date])
++        end
++    end
++end
+diff --git a/validation/noaa_cdr.jl b/validation/noaa_cdr.jl
+new file mode 100644
+index 0000000..3a70d42
+--- /dev/null
++++ b/validation/noaa_cdr.jl
+@@ -0,0 +1,126 @@
++# The NOAA/NSIDC Climate Data Record of passive-microwave sea-ice concentration (Meier et al., NOAA/NSIDC CDR, version 4;
++# daily, 25 km, north polar stereographic; SSM/I and SSMIS from 1987), a validation dataset of the sea-ice diagnostics
++# (diagnostics/sea_ice.jl): read one day, and map it onto a model grid's columns. Used by analysis/sea_ice_diagnostics.jl,
++# which compares a run's concentration with it on the same columns (the observations have no sea floor to define the
++# regions with, and their pole hole and coasts must be left out of the model as well).
++#
++# Downloads one file per day (~4 MB) from NCEI's THREDDS server into <validation_dir>/NOAA_CDR/raw (validation_config.jl).
++#
++# Mapping: each model column takes the observed cell it falls in, from the product's projection (NSIDC north polar
++# stereographic: Hughes 1980 ellipsoid, true scale at 70°N, central meridian 45°W) and the file's own x and y coordinates,
++# checked against the latitudes stored in the file (cdr_columns). Caveats: 25 km observations against the model's
++# cells (the observed ice edge is smoother); passive microwave underestimates the concentration in summer (melt ponds).
++
++using NumericalEarth.DataWrangling: NCDatasets, Downloads
++using .NCDatasets: Dataset
++using Dates
++using Printf
++
++const cdr_thredds = "https://www.ncei.noaa.gov/thredds"
++const cdr_catalogs = Dict{Int, String}()
++
++function cdr_year_catalog(year)
++    haskey(cdr_catalogs, year) && return cdr_catalogs[year]
++    url = "$cdr_thredds/catalog/cdr/sea-ice-concentration/$year/catalog.xml"
++    cdr_catalogs[year] = String(take!(Downloads.download(url, IOBuffer())))
++    return cdr_catalogs[year]
++end
++
++"""
++    cdr_file(date)
++
++The path of the observed daily file of `date` in <validation_dir>/NOAA_CDR/raw, downloaded if needed; `nothing` if the
++record has no file for that day.
++"""
++function cdr_file(date)
++    stamp = Dates.format(Date(date), "yyyymmdd")
++    pattern = Regex("seaice_conc_daily_nh_[a-z0-9]+_$(stamp)_v[0-9]+r[0-9]+\\.nc")
++    names = sort(unique(m.match for m in eachmatch(pattern, cdr_year_catalog(year(date)))))
++    isempty(names) && return nothing
++    path = joinpath(raw_dir("NOAA_CDR"), first(names))
++    if !isfile(path)
++        partial = path * ".part"
++        Downloads.download("$cdr_thredds/fileServer/cdr/sea-ice-concentration/$(year(date))/$(first(names))", partial)
++        mv(partial, path; force = true)
++    end
++    return path
++end
++
++first_variable(ds, candidates) = (name = findfirst(n -> haskey(ds, n), candidates);
++                                  isnothing(name) ? nothing : candidates[name])
++
++"""
++    read_cdr(path; report = false)
++
++One observed day: `(; concentration, x, y, latitude)`, the concentration in 0–1 on the product's grid with NaN on coasts,
++land, lakes, missing values and the pole hole; x, y the cell centres (m); latitude the file's own (or `nothing`). The
++pole hole (no satellite coverage north of ~87°N) is not a flag in these files: any observed value below 15 % north of
++86°N is taken as the hole (there is no open water there in winter, and little in summer); `report` prints its raw values.
++"""
++function read_cdr(path; report = false)
++    ds = Dataset(path)
++    name = first_variable(ds, ["cdr_seaice_conc", "seaice_conc_cdr"])
++    isnothing(name) && error("No CDR concentration variable in $path; it has: $(join(keys(ds), ", "))")
++    raw  = ds[name]
++    data = ndims(raw) == 3 ? raw[:, :, 1] : raw[:, :]
++    # The cell centres (m); the product's documented 25 km grid when the file does not carry them
++    x = haskey(ds, "xgrid") ? Float64.(ds["xgrid"][:]) : collect(-3837500.0:25000.0:3737500.0)
++    y = haskey(ds, "ygrid") ? Float64.(ds["ygrid"][:]) : collect(5837500.0:-25000.0:-5337500.0)
++    latitude_name = first_variable(ds, ["latitude", "lat"])
++    latitude = isnothing(latitude_name) ? nothing : Float64.(ds[latitude_name][:, :])
++    close(ds)
++    isnothing(latitude) && @warn "No latitude in $path: the pole hole cannot be told from open water"
++    size(data) == (length(x), length(y)) || error("Unexpected grid in $path: $(size(data)) values, $(length(x)) × $(length(y)) cells")
++
++    concentration = map(v -> ismissing(v) || !(0 ≤ v ≤ 1) ? NaN : Float64(v), data)
++    if !isnothing(latitude)
++        hole = [latitude[k] ≥ 86 && !(isfinite(concentration[k]) && concentration[k] ≥ 0.15) for k in CartesianIndices(data)]
++        report && @info "Pole hole: $(count(hole)) observed cells north of 86°N without ice; raw values there: " *
++                        join(string.(unique(data[hole])[1:min(end, 8)]), ", ") * "; left out of model and observations"
++        concentration[hole] .= NaN
++    end
++    return (; concentration, x, y, latitude)
++end
++
++# NSIDC north polar stereographic (Hughes 1980 ellipsoid, true scale at 70°N, central meridian 45°W; Snyder 1987)
++function cdr_projection(λ, φ)
++    a, e = 6378273.0, 0.081816153
++    φc, λ₀ = deg2rad(70), deg2rad(-45)
++    t(ϕ) = tan(π/4 - ϕ/2) / ((1 - e * sin(ϕ)) / (1 + e * sin(ϕ)))^(e/2)
++    m(ϕ) = cos(ϕ) / sqrt(1 - e^2 * sin(ϕ)^2)
++    ρ = a * m(φc) * t(deg2rad(φ)) / t(φc)
++    return ρ * sin(deg2rad(λ) - λ₀), -ρ * cos(deg2rad(λ) - λ₀)
++end
++
++"""
++    cdr_columns(observed, λ, φ, ocean)
++
++The observed cell (indices into `observed.concentration`) of each `ocean` column at longitude λ and latitude φ (degrees):
++two Int matrices, 0 outside the observed grid. Stops if the projection disagrees with the file's latitudes by more than
++0.5° (25 km cells: under ~0.3° is expected).
++"""
++function cdr_columns(observed, λ, φ, ocean)
++    (; x, y, latitude) = observed
++    cell_x, cell_y = zeros(Int, size(λ)), zeros(Int, size(λ))
++    for j in axes(λ, 2), i in axes(λ, 1)
++        ocean[i, j] || continue
++        px, py = cdr_projection(λ[i, j], φ[i, j])
++        ix = round(Int, (px - x[1]) / (x[2] - x[1])) + 1
++        iy = round(Int, (py - y[1]) / (y[2] - y[1])) + 1
++        if 1 ≤ ix ≤ length(x) && 1 ≤ iy ≤ length(y)
++            cell_x[i, j], cell_y[i, j] = ix, iy
++        end
++    end
++    mapped = cell_x .> 0
++    @info "NOAA/NSIDC CDR grid $(length(x)) × $(length(y)); $(count(mapped)) of $(count(ocean)) ocean columns inside it"
++    if !isnothing(latitude) && any(mapped)
++        mismatch = maximum(abs(latitude[cell_x[k], cell_y[k]] - φ[k]) for k in CartesianIndices(mapped) if mapped[k])
++        @info @sprintf("NOAA/NSIDC CDR mapping check: largest latitude difference %.2f°", mismatch)
++        mismatch > 0.5 && error("The polar-stereographic mapping disagrees with the file's latitudes; stopping")
++    end
++    return cell_x, cell_y
++end
++
++# The observed concentration on the model's columns (NaN outside the observed grid and where it is not valid)
++cdr_on_columns(observed, cell_x, cell_y) = [cell_x[k] > 0 ? observed.concentration[cell_x[k], cell_y[k]] : NaN
++                                            for k in CartesianIndices(cell_x)]
+diff --git a/validation_config.jl b/validation_config.jl
+index f018635..ede0b48 100644
+--- a/validation_config.jl
++++ b/validation_config.jl
+@@ -6,7 +6,8 @@
+ # <validation_dir>/<dataset>/raw                              downloads and copies of the dataset
+ # <validation_dir>/<dataset>/<family>/<set>/regions.jld2      the dataset's regions of a region set, and the settings
+ # <validation_dir>/<dataset>/<family>/<set>/<period>.jld2     its diagnostics over one period (a day, a month, a decade...)
+-# with <family> a family of diagnostics (diagnostics/): ocean_content, ts_profiles.
++# with <family> a family of diagnostics (diagnostics/): ocean_content, ts_profiles, sea_ice (GLORYS's always from its daily
++# means, in GLORYS/sea_ice, whatever [datasets.GLORYS] means is).
+ 
+ using TOML
+ using Dates: Dates, Date, DateTime, Day, Month, firstdayofmonth
+@@ -33,6 +34,14 @@ function content_settings(validation)
+               depth_bounds          = vcat(Float64.(settings["depth_bounds"]), Inf))   # Inf: the whole water column
+ end
+ 
++# Sea ice (diagnostics/sea_ice.jl): the same settings for runs and datasets
++sea_ice_settings(validation) = (; extent_threshold = Float64(validation["sea_ice"]["extent_threshold"]))
++
++# The days compared with the sea-ice datasets: among `days`, every `every_days`-th calendar day counted from 2000-01-01
++# (validation.toml [sea_ice]), so that runs over overlapping periods share them
++sea_ice_days(days) = filter(d -> mod(Dates.value(d - Date(2000, 1, 1)), Int(validation["sea_ice"]["every_days"])) == 0,
++                            Date.(days))
++
+ # The region sets (diagnostics/regions.jl) of every regional diagnostic
+ region_set_names(validation) = String.(validation["region_sets"])
+ 
+-- 
+2.43.0
+
