@@ -1,0 +1,34 @@
+From 6ea3a532164797a9421bcde7d937b2888d006518 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 09:01:03 -0500
+Subject: [PATCH] validation.toml: GLORYS contents and profiles from its
+ monthly means (local, not for a PR)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+For the hindcasts (one and two years): the daily means are the whole 3-D T and S north of 43°N for every day,
+~30 times the download of the monthly ones. The transports stay daily. Local to fjp/arctic; main keeps "daily".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Abhhvn5xfanAmvhG95b6cH
+---
+ validation.toml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/validation.toml b/validation.toml
+index f1fc673..4d2bd5b 100644
+--- a/validation.toml
++++ b/validation.toml
+@@ -18,7 +18,7 @@ depth_bounds          = [100, 200, 300, 500, 700, 1000, 2000]   # content from t
+ [datasets.GLORYS]
+ # GLORYS12 daily means on its own 1/12° grid (validation/glorys.jl), for the days asked for (--run config.toml, or
+ # --from and --to); each day is computed once and kept.
+-means = "daily"   # the contents and profiles from GLORYS's "daily" or "monthly" means (GLORYSMonthly: ~30 times less to
++means = "monthly" # the contents and profiles from GLORYS's "daily" or "monthly" means (GLORYSMonthly: ~30 times less to
+                   # download for long runs, each day being the whole 3D T and S north of 43°N), kept apart
+                   # (<validation_dir>/GLORYS or GLORYSMonthly); the transports are always daily
+ 
+-- 
+2.43.0
+
