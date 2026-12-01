@@ -1,0 +1,225 @@
+From fd96889fb90733cdb6647e1dcf508e001b164715 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 07:52:23 -0500
+Subject: [PATCH] analysis/salinity_extremes.jl: where and when S leaves its
+ range, with the ice there (local, not for a PR)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+For the LIM2 hindcast (monitor: S < 0 from day 430, −0.9 psu by day 520; S max 40, T max 12 °C, h max 26 m). Per average
+(every --every-th from --from-day): lowest S and its cell (i, j, k, lon, lat, depth) with the ice above it, counts of wet
+cells with S < --low (0) and S > --high (37), highest S, T and h and where. Writes salinity_extremes.md / .jld2 / .png and a
+map (surface S, column-min S, h, ℵ) of the average with the lowest S, the columns with S < low circled. CPU, one average at
+a time; daily averages smooth the monitor's instantaneous extremes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Abhhvmu1btrjaGeM71dJCK
+---
+ analysis/salinity_extremes.jl | 194 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 194 insertions(+)
+ create mode 100644 analysis/salinity_extremes.jl
+
+diff --git a/analysis/salinity_extremes.jl b/analysis/salinity_extremes.jl
+new file mode 100644
+index 0000000..de02b7d
+--- /dev/null
++++ b/analysis/salinity_extremes.jl
+@@ -0,0 +1,194 @@
++# Where and when a run's salinity (and temperature) leaves its physical range, with the sea ice there. Written for the
++# LIM2 hindcast (S < 0 in the monitor from day 430, −0.9 psu by day 520; max S 40, max T 12 °C, max h 26 m), to tell
++# ice–ocean fluxes into a thin top cell from an advection overshoot or a boundary. Local analysis (fjp/arctic), not for a PR.
++#
++#   julia +1.13 --project=. analysis/salinity_extremes.jl config.toml [--every 1] [--from-day 0] [--low 0] [--high 37]
++#
++# Reads arctic_ocean.jld2 (T, S) and arctic_sea_ice.jld2 (h, ℵ) from output_dir, one average at a time, on the CPU:
++# every `--every`-th average from model day `--from-day`. Writes to figure_dir:
++#   salinity_extremes.md        per average: lowest S and where (i, j, k, longitude, latitude, depth) with the ice above
++#                               it, the number of wet cells with S < low and S > high, highest S and where, highest T and
++#                               where, thickest ice and where; then the columns with S < low in the worst average
++#   salinity_extremes.jld2      the same per average, as arrays
++#   salinity_extremes.png       time series of those extremes and counts
++#   salinity_extremes_map.png   for the average with the lowest S: surface S, the column minimum of S, h and ℵ (i, j
++#                               index space), the columns with S < low circled
++# Daily averages smooth short extremes: the monitor's extrema in the log are instantaneous and can be larger.
++
++include("../config.jl")
++include("../validation_config.jl")       # command_line_option
++include("../diagnostics/sea_ice.jl")     # saved_centres
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Grids: λnode, φnode, inactive_node
++using CairoMakie, Dates, JLD2, Printf
++
++extremes_every    = parse(Int, command_line_option("every", "1"))
++extremes_from_day = parse(Float64, command_line_option("from-day", "0"))
++low_salinity      = parse(Float64, command_line_option("low", "0"))
++high_salinity     = parse(Float64, command_line_option("high", "37"))
++
++isfile(ocean_output_file)   || error("No ocean output $ocean_output_file")
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file")
++
++extremes_series = Dict(name => FieldTimeSeries(ocean_output_file, name; backend = OnDisk()) for name in ("T", "S"))
++extremes_grid   = extremes_series["S"].grid
++ocean_times     = extremes_series["S"].times
++Nx, Ny, Nz      = size(extremes_grid)
++ccc = (Center(), Center(), Center())
++
++# Wet cells, column positions and level depths (at rest)
++wet = [!inactive_node(i, j, k, extremes_grid, ccc...) for i in 1:Nx, j in 1:Ny, k in 1:Nz]
++wet_cells = findall(wet)
++wet_columns = dropdims(any(wet; dims = 3); dims = 3)
++λ = [λnode(i, j, 1, extremes_grid, ccc...) for i in 1:Nx, j in 1:Ny]
++φ = [φnode(i, j, 1, extremes_grid, ccc...) for i in 1:Nx, j in 1:Ny]
++depth = level_depths(extremes_grid)
++@info @sprintf("Grid %d × %d × %d, %d wet cells; thresholds S < %g and S > %g", Nx, Ny, Nz, length(wet_cells),
++               low_salinity, high_salinity)
++
++# The sea ice's saved averages: their keys and times, to pair each ocean average with the sea-ice one of the same time
++ice_keys, ice_times = jldopen(sea_ice_output_file) do file
++    keys_ = sort(filter(!=("serialized"), keys(file["timeseries/t"])), by = s -> parse(Int, s))
++    keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
++end
++saved_ice(file, name, n) = saved_centres(file["timeseries/$name/$(ice_keys[n])"], Nx, Ny)
++
++average_hours = config["output"]["average_hours"]
++extremes_start = DateTime(config["time"]["start_date"])
++averages = [n for n in findall(>(0), ocean_times) if ocean_times[n] ≥ extremes_from_day * 86400]
++averages = averages[1:extremes_every:end]
++isempty(averages) && error("No averages from day $extremes_from_day in $ocean_output_file")
++model_day(n) = ocean_times[n] / 86400 - average_hours / 48   # middle of the averaging window
++window_date(n) = extremes_start + Millisecond(round(Int, 1000 * ocean_times[n])) - Millisecond(round(Int, average_hours * 3600_000))
++
++# One average: the extremes and where they are
++function average_extremes(n, ice_file)
++    S = Array(interior(extremes_series["S"][n]))
++    T = Array(interior(extremes_series["T"][n]))
++    m = argmin(abs.(ice_times .- ocean_times[n]))   # the sea-ice average of the same time
++    h = saved_ice(ice_file, "h", m)
++    ℵ = saved_ice(ice_file, "ℵ", m)
++
++    Sw, Tw = S[wet_cells], T[wet_cells]
++    s_min, a = findmin(Sw)
++    s_max, b = findmax(Sw)
++    t_max, c = findmax(Tw)
++    h_wet = ifelse.(wet_columns, h, -Inf)
++    h_max, d = findmax(h_wet)
++    lo, hi, tmax, hmax = wet_cells[a], wet_cells[b], wet_cells[c], d
++    column_min = [wet_columns[i, j] ? minimum(S[i, j, k] for k in 1:Nz if wet[i, j, k]) : NaN for i in 1:Nx, j in 1:Ny]
++    maps = (; low_columns = findall(<(low_salinity), column_min), surface_S = ifelse.(wet_columns, S[:, :, Nz], NaN),
++              column_min, h, ℵ)
++    return (; S_min = s_min, S_min_at = Tuple(lo), S_max = s_max, S_max_at = Tuple(hi), T_max = t_max,
++              T_max_at = Tuple(tmax), h_max, h_max_at = Tuple(hmax), ℵ_at_h_max = ℵ[hmax],
++              h_at_S_min = h[lo[1], lo[2]], ℵ_at_S_min = ℵ[lo[1], lo[2]],
++              n_low = count(<(low_salinity), Sw), n_high = count(>(high_salinity), Sw)), maps
++end
++
++# The maps are kept only for the average with the lowest S so far (one set of 2-D arrays, not one per average)
++worst_maps = Ref{Any}(nothing)
++worst_S_min = Ref(Inf)
++extremes = jldopen(sea_ice_output_file) do ice_file
++    map(averages) do n
++        e, maps = average_extremes(n, ice_file)
++        if e.S_min < worst_S_min[]
++            worst_S_min[] = e.S_min
++            worst_maps[] = maps
++        end
++        @info @sprintf("day %6.1f: S %.2f … %.2f psu (%d cells < %g, %d > %g), T max %.1f °C, h max %.1f m",
++                       model_day(n), e.S_min, e.S_max, e.n_low, low_salinity, e.n_high, high_salinity, e.T_max, e.h_max)
++        e
++    end
++end
++
++# ## Table
++
++cell_place(at) = @sprintf("(%d, %d, %d) %.1f°E %.1f°N %.0f m", at[1], at[2], at[3], λ[at[1], at[2]], φ[at[1], at[2]], depth[at[3]])
++column_place(at) = @sprintf("(%d, %d) %.1f°E %.1f°N", at[1], at[2], λ[at...], φ[at...])
++
++io = IOBuffer()
++println(io, "# Salinity and temperature extremes: $experiment\n")
++println(io, "Every $(extremes_every)th average of $(average_hours) h from model day $(extremes_from_day); wet cells only; ",
++        "cell (i, j, k), k = $Nz is the top cell. Counts: wet cells with S < $low_salinity and S > $high_salinity psu. ",
++        "h, ℵ: the ice above the cell of lowest S.\n")
++println(io, "| Day | Date | S min | where | h, ℵ there | n(S < $low_salinity) | n(S > $high_salinity) | S max | where | T max | where | h max | where (ℵ) |")
++println(io, "|---|---|---|---|---|---|---|---|---|---|---|---|---|")
++for (n, e) in zip(averages, extremes)
++    println(io, @sprintf("| %.1f | %s | %.3f | %s | %.1f m, %.2f | %d | %d | %.2f | %s | %.2f | %s | %.1f | %s (%.2f) |",
++                         model_day(n), Date(window_date(n)), e.S_min, cell_place(e.S_min_at), e.h_at_S_min, e.ℵ_at_S_min,
++                         e.n_low, e.n_high, e.S_max, cell_place(e.S_max_at), e.T_max, cell_place(e.T_max_at), e.h_max,
++                         column_place(e.h_max_at), e.ℵ_at_h_max))
++end
++w = argmin([e.S_min for e in extremes])
++worst = worst_maps[]
++println(io, "\n## Columns with S < $low_salinity on day $(@sprintf("%.1f", model_day(averages[w]))) (the lowest S)\n")
++if isempty(worst.low_columns)
++    println(io, "None.")
++else
++    println(io, "| Column (i, j) | lon, lat | column min S | surface S | levels with S < $low_salinity | h | ℵ |")
++    println(io, "|---|---|---|---|---|---|---|")
++    S_worst = Array(interior(extremes_series["S"][averages[w]]))
++    for c in worst.low_columns
++        i, j = Tuple(c)
++        levels = [k for k in 1:Nz if wet[i, j, k] && S_worst[i, j, k] < low_salinity]
++        println(io, @sprintf("| (%d, %d) | %.1f°E %.1f°N | %.3f | %.3f | %s | %.1f | %.2f |", i, j, λ[i, j], φ[i, j],
++                             worst.column_min[i, j], worst.surface_S[i, j],
++                             join(("k=$k ($(round(Int, depth[k])) m)" for k in reverse(levels)), ", "),
++                             worst.h[i, j], worst.ℵ[i, j]))
++    end
++end
++extremes_table = String(take!(io))
++print(extremes_table)
++extremes_md = joinpath(figure_dir, "salinity_extremes.md")
++write(extremes_md, extremes_table)
++@info "Wrote $extremes_md"
++
++extremes_days = model_day.(averages)
++jldsave(joinpath(figure_dir, "salinity_extremes.jld2"); model_days = extremes_days, dates = string.(window_date.(averages)),
++        S_min = [e.S_min for e in extremes], S_max = [e.S_max for e in extremes], T_max = [e.T_max for e in extremes],
++        h_max = [e.h_max for e in extremes], n_low = [e.n_low for e in extremes], n_high = [e.n_high for e in extremes],
++        S_min_at = [collect(e.S_min_at) for e in extremes], S_max_at = [collect(e.S_max_at) for e in extremes],
++        h_max_at = [collect(e.h_max_at) for e in extremes], low_salinity, high_salinity)
++
++# ## Figures
++
++fig = Figure(size = (1100, 800))
++ax1 = Axis(fig[1, 1]; ylabel = "S (psu)", title = "$experiment: extremes of the $(average_hours)-h averages (wet cells)")
++lines!(ax1, extremes_days, [e.S_min for e in extremes]; color = :royalblue, label = "min S")
++lines!(ax1, extremes_days, [e.S_max for e in extremes]; color = :firebrick, label = "max S")
++hlines!(ax1, [low_salinity, high_salinity]; color = :gray60, linestyle = :dash)
++axislegend(ax1; position = :lt, framevisible = false)
++ax2 = Axis(fig[2, 1]; ylabel = "°C, m")
++lines!(ax2, extremes_days, [e.T_max for e in extremes]; color = :darkorange, label = "max T (°C)")
++lines!(ax2, extremes_days, [e.h_max for e in extremes]; color = :black, label = "max h (m)")
++axislegend(ax2; position = :lt, framevisible = false)
++ax3 = Axis(fig[3, 1]; ylabel = "wet cells", xlabel = "model day (since $(Date(extremes_start)))")
++lines!(ax3, extremes_days, [e.n_low for e in extremes]; color = :royalblue, label = "S < $low_salinity")
++lines!(ax3, extremes_days, [e.n_high for e in extremes]; color = :firebrick, label = "S > $high_salinity")
++axislegend(ax3; position = :lt, framevisible = false)
++linkxaxes!(ax1, ax2, ax3)
++extremes_png = joinpath(figure_dir, "salinity_extremes.png")
++save(extremes_png, fig)
++@info "Wrote $extremes_png"
++
++fig = Figure(size = (1300, 1100))
++title_day = @sprintf("day %.1f (%s)", model_day(averages[w]), Date(window_date(averages[w])))
++panels = [("surface S (psu)", worst.surface_S, (30, 36), :viridis),
++          ("column minimum of S (psu)", worst.column_min, (low_salinity - 1, 35), :viridis),
++          ("ice thickness h (m)", ifelse.(wet_columns, worst.h, NaN), (0, 6), :inferno),
++          ("ice concentration ℵ", ifelse.(wet_columns, worst.ℵ, NaN), (0, 1), :Blues)]
++for (p, (label, field, range, colormap)) in enumerate(panels)
++    panel_layout = fig[fldmod1(p, 2)...] = GridLayout()
++    ax = Axis(panel_layout[1, 1]; title = "$label, $title_day", xlabel = "i", ylabel = "j", aspect = DataAspect())
++    hm = heatmap!(ax, 1:Nx, 1:Ny, field; colorrange = range, colormap, nan_color = :gray85,
++                  lowclip = :magenta, highclip = :red)
++    isempty(worst.low_columns) || scatter!(ax, [Tuple(c)[1] for c in worst.low_columns], [Tuple(c)[2] for c in worst.low_columns];
++                                           marker = :circle, color = :transparent, strokecolor = :magenta,
++                                           strokewidth = 1.5, markersize = 12)
++    Colorbar(panel_layout[1, 2], hm)
++end
++extremes_map = joinpath(figure_dir, "salinity_extremes_map.png")
++save(extremes_map, fig)
++@info "Wrote $extremes_map"
+-- 
+2.43.0
+
