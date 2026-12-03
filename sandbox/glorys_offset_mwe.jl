@@ -2,6 +2,7 @@
 # Needs Copernicus Marine credentials (downloads one day of thetao over a 2° × 2° box).
 
 using NumericalEarth, Oceananigans, Dates
+using Oceananigans.Grids: λnode, φnode, λnodes, φnodes
 using CopernicusMarine
 using NumericalEarth.DataWrangling: Metadatum, BoundingBox, metadata_path, NCDatasets
 using NumericalEarth.DataWrangling.GLORYS: GLORYSDaily
