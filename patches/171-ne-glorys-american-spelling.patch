@@ -1,0 +1,62 @@
+From ea99299d5acd1b382b23fdd754cb7da38b67e349 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 07:27:35 -0500
+Subject: [PATCH] GLORYS: American spelling (center), cache name
+ _inpainted_centered
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvnbQDNZva9zGyHWKnC
+---
+ src/DataWrangling/GLORYS/GLORYS.jl | 6 +++---
+ test/test_glorys_downloading.jl    | 4 ++--
+ 2 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/src/DataWrangling/GLORYS/GLORYS.jl b/src/DataWrangling/GLORYS/GLORYS.jl
+index 6ce21f4..f38f62f 100644
+--- a/src/DataWrangling/GLORYS/GLORYS.jl
++++ b/src/DataWrangling/GLORYS/GLORYS.jl
+@@ -124,7 +124,7 @@ function DataWrangling.metadata_filename(dataset::GLORYSDataset, name, date, reg
+ end
+ 
+ DataWrangling.inpainted_metadata_filename(metadata::GLORYSMetadatum) =
+-    string(metadata_prefix(metadata.dataset, metadata.name, metadata.dates, metadata.region), "_inpainted_centred.jld2")
++    string(metadata_prefix(metadata.dataset, metadata.name, metadata.dates, metadata.region), "_inpainted_centered.jld2")
+ 
+ const GLORYS_surface_variables = (:free_surface, :sea_ice_thickness, :sea_ice_concentration,
+                                    :sea_ice_u_velocity, :sea_ice_v_velocity)
+@@ -136,7 +136,7 @@ end
+ 
+ DataWrangling.is_three_dimensional(metadata::GLORYSMetadata) = metadata.name ∉ GLORYS_surface_variables
+ 
+-# Cells centred on GLORYS's points, -180 + n/12 °E and -80 + n/12 °N; the northernmost row is cut at the pole.
++# Cells centered on GLORYS's points, -180 + n/12 °E and -80 + n/12 °N; the northernmost row is cut at the pole.
+ DataWrangling.longitude_interfaces(::GLORYSMetadata) = (-180 - 1/24, 180 - 1/24)
+ DataWrangling.latitude_interfaces(::GLORYSMetadata) = vcat(range(-80 - 1/24, step=1/12, length=2041), 90)
+ 
+@@ -149,7 +149,7 @@ function DataWrangling.z_interfaces(metadata::GLORYSMetadata)
+     close(ds)
+ 
+     # Each interface is the mirror of the one above about the level between them,
+-    # so that cell centres are at GLORYS's depths. `top` is the surface unless the file is restricted in depth.
++    # so that cell centers are at GLORYS's depths. `top` is the surface unless the file is restricted in depth.
+     top = first(depth) < 1 ? 0.0 : (3depth[1] - depth[2]) / 2
+     interfaces = accumulate((above, level) -> 2level - above, depth; init=top)
+     pushfirst!(interfaces, top)
+diff --git a/test/test_glorys_downloading.jl b/test/test_glorys_downloading.jl
+index 23c7eef..3556c16 100644
+--- a/test/test_glorys_downloading.jl
++++ b/test/test_glorys_downloading.jl
+@@ -77,8 +77,8 @@ end
+     @test size(interior(field), 3) == size(grid, 3)
+ end
+ 
+-@testset "GLORYS native cells are centred on the file's points" begin
+-    # Every native cell centre is at a point of the file and holds the file's value there
++@testset "GLORYS native cells are centered on the file's points" begin
++    # Every native cell center is at a point of the file and holds the file's value there
+     region = BoundingBox(longitude=(200, 202), latitude=(35, 37))
+     md = Metadatum(:temperature; dataset=GLORYSDaily(), region)
+     download(md)
+-- 
+2.43.0
+
