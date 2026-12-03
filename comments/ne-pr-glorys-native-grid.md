@@ -50,9 +50,9 @@ function centres_and_points(bounds, (interfaces, N), points)
     faces, n = restrict(bounds, interfaces, N)
     faces    = faces isa Tuple ? collect(range(faces[1], faces[2], length = n + 1)) : faces
     centres  = (faces[1:end-1] .+ faces[2:end]) ./ 2
-    first, _ = compute_bounding_indices(extrema(centres), points)
-    first    = clamp(first, 1, max(length(points) - n + 1, 1))
-    return centres, points[first .+ (0:n-1)]
+    i₁, _    = compute_bounding_indices(extrema(centres), points)
+    i₁       = clamp(i₁, 1, max(length(points) - n + 1, 1))
+    return centres, points[i₁ .+ (0:n-1)]
 end
 
 for (name, interfaces) in (("main", main_interfaces), ("this PR", pr_interfaces))
