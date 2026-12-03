@@ -50,3 +50,9 @@ for (name, interfaces) in (("main", main_interfaces), ("this PR", pr_interfaces)
             "; largest |offset| in the box (λ, φ): ", round.((maximum(abs, λp .- λc), maximum(abs, φp .- φc)), digits = 4), "°")
 end
 ```
+
+Output:
+```
+main    cell centre (0.7083, 70.7083) takes GLORYS's value at (0.75, 70.75); largest |offset| in the box (λ, φ): (0.0417, 0.0417)°
+this PR cell centre (0.75, 70.75) takes GLORYS's value at (0.75, 70.75); largest |offset| in the box (λ, φ): (0.0, 0.0)°
+```
