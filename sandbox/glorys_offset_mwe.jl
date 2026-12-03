@@ -1,30 +1,46 @@
-# MWE: NumericalEarth puts each GLORYS value half a cell (1/24°) east and south of where GLORYS has it.
+# MWE: where does NumericalEarth put GLORYS's values? For every cell of the native grid, the file's point that holds the
+# same column (all levels: unique, unlike a single value), and its offset from the cell's centre. Correct: offset 0.
 # Needs Copernicus Marine credentials (downloads one day of thetao over a 2° × 2° box).
 
 using NumericalEarth, Oceananigans, Dates
-using Oceananigans.Grids: λnode, φnode, λnodes, φnodes
+using Oceananigans.Grids: λnodes, φnodes
 using CopernicusMarine
 using NumericalEarth.DataWrangling: Metadatum, BoundingBox, metadata_path, NCDatasets
 using NumericalEarth.DataWrangling.GLORYS: GLORYSDaily
+using Printf
 
 region = BoundingBox(longitude = (0, 2), latitude = (70, 72))
 md = Metadatum(:temperature; dataset = GLORYSDaily(), date = DateTime(2004, 9, 1), region)
 T  = Field(md; inpainting = nothing)    # GLORYS on NumericalEarth's native grid, no inpainting
 
-# The file itself: GLORYS's points and the surface temperature at them
 λf, φf, θ = NCDatasets.Dataset(metadata_path(md)) do ds
-    Float64.(ds["longitude"][:]), Float64.(ds["latitude"][:]), Float64.(coalesce.(ds["thetao"][:, :, 1, 1], NaN))
+    Float64.(ds["longitude"][:]), Float64.(ds["latitude"][:]), ds["thetao"][:, :, :, 1]
 end
 
-Nz  = size(T, 3)
-ccc = (Center(), Center(), Center())
-for (i, j) in ((5, 5), (10, 15), (20, 8))
-    value  = interior(T)[i, j, Nz]
-    I      = argmin(abs.(replace(θ, NaN => Inf) .- value))   # where the file has this value
-    λ, φ   = λnode(i, j, Nz, T.grid, ccc...), φnode(i, j, Nz, T.grid, ccc...)
-    println("native cell centre (", round(λ, digits = 4), ", ", round(φ, digits = 4), ") holds ", value,
-            ", the file's value at (", round(λf[I[1]], digits = 4), ", ", round(φf[I[2]], digits = 4), ")")
+# A column as a key: Float32 (the field's type), NaN (land) as a fixed value, from the surface down
+column_key(v) = [isnan(x) ? -999f0 : Float32(x) for x in v]
+
+file_columns = Dict{Vector{Float32}, Tuple{Int, Int}}()
+for I in axes(θ, 1), J in axes(θ, 2)
+    file_columns[column_key(coalesce.(θ[I, J, :], NaN))] = (I, J)
 end
 
-println("first file points: λ = ", λf[1:3], ", φ = ", φf[1:3])
-println("first native centres: λ = ", λnodes(T.grid, Center())[1:3], ", φ = ", φnodes(T.grid, Center())[1:3])
+λn, φn = Array(λnodes(T.grid, Center())), Array(φnodes(T.grid, Center()))
+native = Array(interior(T))             # bottom level first
+offsets, example = Dict{Tuple{Float64, Float64}, Int}(), Dict{Tuple{Float64, Float64}, String}()
+unmatched = 0
+for i in eachindex(λn), j in eachindex(φn)
+    all(isnan, native[i, j, :]) && continue                    # land column
+    IJ = get(file_columns, column_key(reverse(native[i, j, :])), nothing)
+    isnothing(IJ) && (global unmatched += 1; continue)
+    Δ = (round(λf[IJ[1]] - λn[i], digits = 4), round(φf[IJ[2]] - φn[j], digits = 4))
+    offsets[Δ] = get(offsets, Δ, 0) + 1
+    haskey(example, Δ) || (example[Δ] = @sprintf("cell centre (%.4f, %.4f) holds the file's column at (%.4f, %.4f)",
+                                                 λn[i], φn[j], λf[IJ[1]], φf[IJ[2]]))
+end
+
+println("GLORYS thetao, 2004-09-01, 0–2°E × 70–72°N: each native cell holds the file's column at")
+for (Δ, n) in sort(collect(offsets), by = last, rev = true)
+    @printf("  Δλ = %+.4f°, Δφ = %+.4f° from its centre: %d cells   e.g. %s\n", Δ..., n, example[Δ])
+end
+unmatched > 0 && println("  no file column matches: $unmatched cells")
