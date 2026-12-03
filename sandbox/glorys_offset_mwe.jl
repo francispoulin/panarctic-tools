@@ -27,20 +27,27 @@ end
 
 λn, φn = Array(λnodes(T.grid, Center())), Array(φnodes(T.grid, Center()))
 native = Array(interior(T))             # bottom level first
+
+# Offset of the file's point from the cell's centre, in cells (1/12°), rounded (+ 0.0 turns −0.0 into 0.0)
+cells(Δ) = round(12Δ, digits = 2) + 0.0
 offsets, example = Dict{Tuple{Float64, Float64}, Int}(), Dict{Tuple{Float64, Float64}, String}()
 unmatched = 0
 for i in eachindex(λn), j in eachindex(φn)
     all(isnan, native[i, j, :]) && continue                    # land column
     IJ = get(file_columns, column_key(reverse(native[i, j, :])), nothing)
     isnothing(IJ) && (global unmatched += 1; continue)
-    Δ = (round(λf[IJ[1]] - λn[i], digits = 4), round(φf[IJ[2]] - φn[j], digits = 4))
+    Δ = (cells(λf[IJ[1]] - λn[i]), cells(φf[IJ[2]] - φn[j]))
     offsets[Δ] = get(offsets, Δ, 0) + 1
-    haskey(example, Δ) || (example[Δ] = @sprintf("cell centre (%.4f, %.4f) holds the file's column at (%.4f, %.4f)",
+    haskey(example, Δ) || (example[Δ] = @sprintf("cell centre (%.4f, %.4f) holds the column of the file's point (%.4f, %.4f)",
                                                  λn[i], φn[j], λf[IJ[1]], φf[IJ[2]]))
 end
 
-println("GLORYS thetao, 2004-09-01, 0–2°E × 70–72°N: each native cell holds the file's column at")
+println("NumericalEarth's GLORYS longitude interfaces: ", NumericalEarth.DataWrangling.longitude_interfaces(md))
+println("GLORYS thetao, 2004-09-01, 0–2°E × 70–72°N. Offset of the file's point whose column a native cell holds,")
+println("from that cell's centre (in cells of 1/12°):")
 for (Δ, n) in sort(collect(offsets), by = last, rev = true)
-    @printf("  Δλ = %+.4f°, Δφ = %+.4f° from its centre: %d cells   e.g. %s\n", Δ..., n, example[Δ])
+    @printf("  (%+.2f, %+.2f) cells east, north: %d cells, e.g. %s\n", Δ..., n, example[Δ])
 end
 unmatched > 0 && println("  no file column matches: $unmatched cells")
+println(keys(offsets) == Set([(0.0, 0.0)]) ? "Every value is at its cell's centre: correct." :
+                                             "Values are NOT at their cells' centres.")
