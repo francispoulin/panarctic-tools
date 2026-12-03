@@ -1,0 +1,209 @@
+From acce90fe890a292d67abd9b0537917f146df5a11 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 19:35:09 -0500
+Subject: [PATCH] 165: figures: short titles with the runs below, legends below
+ the panels, regional means of the contents
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Every figure of the regional diagnostics gets a short bold title (what it shows) and, in smaller grey type below it,
+  the runs and the region set (runs.jl heading!); gateway_transports and tsubouchi_comparison likewise.
+- Legends of the content and sea-ice figures move below the panels (runs.jl legend_below!), off the data.
+- plotting/ocean_content.jl adds mean_temperature_<set>.png, mean_salinity_<set>.png and freshwater_height_<set>.png:
+  the regions' mean T and S over the same depths and the freshwater content per unit area. Unlike the totals, these
+  compare across grids, whose regions differ in volume (the totals are offset from day 0). The volume comes from the
+  contents themselves: freshwater + 1000 salt / (ρ₀ S_ref) = V. The totals stay.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvpTxod3T6RG2rGMNqz
+---
+ analysis/tsubouchi_comparison.jl |  5 ++--
+ plotting/gateway_transports.jl   |  3 ++-
+ plotting/ocean_content.jl        | 40 ++++++++++++++++++++++++--------
+ plotting/runs.jl                 | 11 +++++++++
+ plotting/sea_ice.jl              |  8 ++++---
+ plotting/ts_profiles.jl          |  2 +-
+ 6 files changed, 52 insertions(+), 17 deletions(-)
+
+diff --git a/analysis/tsubouchi_comparison.jl b/analysis/tsubouchi_comparison.jl
+index 845d606..cf05e72 100644
+--- a/analysis/tsubouchi_comparison.jl
++++ b/analysis/tsubouchi_comparison.jl
+@@ -219,8 +219,9 @@ for (row, quantity) in enumerate(quantities), (col, (code, name, label)) in enum
+                                        markersize = 5, label = "GLORYS")
+     row == 1 && col == 1 && axislegend(ax; position = :lb, framevisible = false, unique = true, labelsize = 10)
+ end
+-Label(fig[0, :], "$experiment: transports into the Arctic against Tsubouchi et al. (2018); " *
+-                 "heat and freshwater relative to their monthly boundary-mean θ and S"; fontsize = 16)
++Label(fig[-1, :], "Transports into the Arctic against Tsubouchi et al. (2018)"; fontsize = 18, font = :bold)
++Label(fig[0, :], "$experiment · heat and freshwater relative to their monthly boundary-mean θ and S";
++      fontsize = 12, color = :gray35)
+ 
+ file = joinpath(figure_dir, "tsubouchi_comparison.png")
+ save(file, fig)
+diff --git a/plotting/gateway_transports.jl b/plotting/gateway_transports.jl
+index b249666..b26d1a6 100644
+--- a/plotting/gateway_transports.jl
++++ b/plotting/gateway_transports.jl
+@@ -51,7 +51,8 @@ for (row, quantity) in enumerate(quantities), (col, name) in enumerate(section_n
+     end
+     row == 1 && col == 1 && axislegend(ax; position = :lb, framevisible = false)
+ end
+-Label(fig[0, :], "$experiment: transports into the Arctic"; fontsize = 18)
++Label(fig[-1, :], "Transports into the Arctic"; fontsize = 18, font = :bold)
++Label(fig[0, :], experiment; fontsize = 12, color = :gray35)
+ 
+ file = joinpath(figure_dir, "gateway_transports.png")
+ save(file, fig)
+diff --git a/plotting/ocean_content.jl b/plotting/ocean_content.jl
+index 178f6a9..7c06da4 100644
+--- a/plotting/ocean_content.jl
++++ b/plotting/ocean_content.jl
+@@ -4,7 +4,11 @@
+ # compare_<experiment>_<experiment>... in the figure folder), for each set (e.g. _pan, _tsar):
+ #   heat_content_<set>.png, freshwater_content_<set>.png, salt_content_<set>.png
+ #       heat and salt content over the whole water column, or down to `content_depth`, and freshwater content down to
+-#       the isohaline. Each run's averages are drawn at the middle of their windows, GLORYS's daily means at noon of
++#       the isohaline: totals, which differ between grids by an offset (below)
++#   mean_temperature_<set>.png, mean_salinity_<set>.png, freshwater_height_<set>.png
++#       the same as means, which compare across grids: the regions' mean temperature and salinity over the same depths
++#       (contents / volume), and the freshwater content per unit area (m). The volume is that of the contents
++#       themselves: freshwater + 1000 salt / (ρ₀ S_ref) = ∫ (S_ref − S) / S_ref dV + ∫ S / S_ref dV = V. Each run's averages are drawn at the middle of their windows, GLORYS's daily means at noon of
+ #       their day (a black line; its monthly means, with means = "monthly" in validation.toml, as a step over each
+ #       month), and each WOA23 decade's monthly climatology as a step over every month of the years it stands for
+ #       (seasonal for the decades without monthly ones). The regions of the different grids differ slightly in volume
+@@ -25,6 +29,12 @@ content_depth = Inf   # heat and salt content from the surface down to this dept
+ 
+ settings_of(d) = (d.reference_temperature, d.reference_salinity, d.depth_bounds)
+ 
++# The regions' volume above each depth bound (m³) from their salt and freshwater contents, and their mean temperature
++# (°C) and salinity (g/kg) there: (depth bound, region, time)
++content_volume(d) = d.freshwater .+ 1000 .* d.salt ./ (d.reference_density * d.reference_salinity)
++content_mean_temperature(d) = d.reference_temperature .+ d.heat ./ (d.reference_density * d.heat_capacity .* content_volume(d))
++content_mean_salinity(d) = 1000 .* d.salt ./ (d.reference_density .* content_volume(d))
++
+ for set in region_set_names(validation)
+     runs = read_runs("ocean_content", set)
+     run  = first(runs)
+@@ -41,7 +51,10 @@ for set in region_set_names(validation)
+     same_settings(d) = settings_of(d) == settings_of(run)
+     glorys_periods = read_dataset("GLORYS", "ocean_content", set; same_settings)
+     glorys = isnothing(glorys_periods) ? nothing :
+-             join_glorys(glorys_periods, first_day, last_day, (:heat, :salt, :freshwater_isohaline))
++             join_glorys(glorys_periods, first_day, last_day, (:heat, :salt, :freshwater, :freshwater_isohaline))
++    # with the settings and areas the means need (the same in every period)
++    isnothing(glorys) || (glorys = merge(glorys, (; (name => getfield(first(glorys_periods), name)
++        for name in (:reference_temperature, :reference_salinity, :reference_density, :heat_capacity, :regions_area))...)))
+     isnothing(glorys) && @warn "No GLORYS contents ($set) for the runs' days: analysis/validation_diagnostics.jl GLORYS --run <config>"
+     woa = something(read_dataset("WOA23", "ocean_content", set; same_settings), [])
+     isempty(woa) && @warn "No WOA23 contents ($set): analysis/validation_diagnostics.jl WOA23"
+@@ -49,10 +62,15 @@ for set in region_set_names(validation)
+     bound(d) = findfirst(==(content_depth), d.depth_bounds)
+     isnothing(bound(run)) && error("content_depth = $content_depth is not one of the depth bounds $(run.depth_bounds)")
+     depth_label = isinf(content_depth) ? "whole water column" : "0–$(round(Int, content_depth)) m"
+-    contents = [("heat",       "heat content, $depth_label (ZJ)", d -> d.heat[bound(run), :, :] ./ 1e21),
+-                ("freshwater", "freshwater content down to $(run.reference_salinity) g/kg (km³)",
+-                                                                   d -> d.freshwater_isohaline ./ 1e9),
+-                ("salt",       "salt content, $depth_label (Gt)",  d -> d.salt[bound(run), :, :] ./ 1e12)]
++    contents = [("heat_content",       "heat content, $depth_label (ZJ)", d -> d.heat[bound(run), :, :] ./ 1e21),
++                ("freshwater_content", "freshwater content down to $(run.reference_salinity) g/kg (km³)",
++                                                                           d -> d.freshwater_isohaline ./ 1e9),
++                ("salt_content",       "salt content, $depth_label (Gt)",  d -> d.salt[bound(run), :, :] ./ 1e12),
++                ("mean_temperature",   "mean temperature, $depth_label (°C)",
++                                       d -> content_mean_temperature(d)[bound(run), :, :]),
++                ("mean_salinity",      "mean salinity, $depth_label (g/kg)", d -> content_mean_salinity(d)[bound(run), :, :]),
++                ("freshwater_height",  "freshwater content per unit area, down to $(run.reference_salinity) g/kg (m)",
++                                       d -> d.freshwater_isohaline ./ d.regions_area)]
+ 
+     # A WOA decade's months through the years it stands for, within each run: (segment ends in days, month)
+     function woa_steps(d)
+@@ -65,7 +83,8 @@ for set in region_set_names(validation)
+     end
+ 
+     for (name, label, value) in contents
+-        fig = Figure(size = figure_size(R))
++        fig = Figure(size = figure_size(R) .+ (0, 90))
++        first_ax = nothing
+         for (r, code) in enumerate(codes)
+             ax = Axis(panel(fig, r, R); title = "$code  $(names[r])", xlabel = "days since $(Date(start))")
+             for (k, d) in enumerate(woa)
+@@ -87,10 +106,11 @@ for set in region_set_names(validation)
+                 scatterlines!(ax, days(glorys.dates .+ Hour(12)), value(glorys)[r, :]; color = :black, markersize = 5,
+                               label = "GLORYS")
+             end
+-            r == 1 && axislegend(ax; position = :lb, framevisible = false, merge = true, labelsize = 10)
++            r == 1 && (first_ax = ax)
+         end
+-        Label(fig[0, :], "$title, $set regions: $label"; fontsize = 18)
+-        file = joinpath(figures, "$(name)_content_$(lowercase(set)).png")
++        legend_below!(fig, first_ax, cld(R, columns(R)))
++        heading!(fig, uppercasefirst(label), "$title · $set regions")
++        file = joinpath(figures, "$(name)_$(lowercase(set)).png")
+         save(file, fig)
+         @info "Wrote $file"
+     end
+diff --git a/plotting/runs.jl b/plotting/runs.jl
+index f1ce773..8f1916c 100644
+--- a/plotting/runs.jl
++++ b/plotting/runs.jl
+@@ -89,5 +89,16 @@ end
+ # Each run's span (its first average's start to its last one's end), and that of all runs
+ run_spans(runs) = [(minimum(r.dates), maximum(r.dates) + r.window) for r in runs]
+ 
++# A figure's heading: what it shows, and below it in smaller grey type the runs and the region set
++function heading!(fig, what, details)
++    Label(fig[-1, :], what; fontsize = 18, font = :bold)
++    Label(fig[0, :], details; fontsize = 12, color = :gray35)
++    return nothing
++end
++
++# A figure's legend below its `rows` rows of panels, from the panel `ax` (one that has every series)
++legend_below!(fig, ax, rows) = Legend(fig[rows + 1, :], ax; orientation = :horizontal, merge = true, unique = true,
++                                      framevisible = false, labelsize = 11, nbanks = 2)
++
+ woa_colors = Makie.wong_colors()[[1, 3, 4, 6, 2, 5]]
+ woa_label(d) = "WOA23 $(first(d.years))–$(last(d.years))" * (d.monthly ? "" : " (seasonal)")
+diff --git a/plotting/sea_ice.jl b/plotting/sea_ice.jl
+index aba6778..08e8ef4 100644
+--- a/plotting/sea_ice.jl
++++ b/plotting/sea_ice.jl
+@@ -72,7 +72,8 @@ for set in region_set_names(validation)
+     n = length(shown)
+ 
+     function draw(name, label, value; cdr = false, upper = nothing)
+-        fig = Figure(size = figure_size(n))
++        fig = Figure(size = figure_size(n) .+ (0, 90))
++        first_ax = nothing
+         for (p, r) in enumerate(shown)
+             ax = Axis(panel(fig, p, n); title = "$(codes[r])  $(region_names[r])", xlabel = "days since $(Date(start))")
+             for (k, d) in enumerate(runs)
+@@ -114,9 +115,10 @@ for set in region_set_names(validation)
+                 hideydecorations!(ax; grid = false)
+                 text!(ax, 0.5, 0.5; text = "no ice", space = :relative, align = (:center, :center), color = :gray40)
+             end
+-            p == 1 && axislegend(ax; position = :lb, framevisible = false, merge = true, labelsize = 10)
++            p == 1 && (first_ax = ax)
+         end
+-        Label(fig[0, :], "$title, $set regions: $label"; fontsize = 18)
++        legend_below!(fig, first_ax, cld(n, columns(n)))
++        heading!(fig, uppercasefirst(label), "$title · $set regions")
+         file = joinpath(figures, "sea_ice_$(name)_$(lowercase(set)).png")
+         save(file, fig)
+         @info "Wrote $file"
+diff --git a/plotting/ts_profiles.jl b/plotting/ts_profiles.jl
+index 5e901fe..617c5a2 100644
+--- a/plotting/ts_profiles.jl
++++ b/plotting/ts_profiles.jl
+@@ -138,7 +138,7 @@ for set in region_set_names(validation)
+         end
+         Legend(fig[cld(R, columns(R)) + 1, :], last.(legend), first.(legend); orientation = :horizontal, nbanks = 2,
+                framevisible = false, labelsize = 11)
+-        Label(fig[0, :], "$title, $set regions: mean $label, $period"; fontsize = 18)
++        heading!(fig, "Mean $label", "$title · $set regions · $period")
+         file = joinpath(figures, "$(name)_profiles_$(lowercase(set)).png")
+         save(file, fig)
+         @info "Wrote $file"
+-- 
+2.43.0
+
