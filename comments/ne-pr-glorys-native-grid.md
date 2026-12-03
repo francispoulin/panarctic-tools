@@ -43,8 +43,8 @@ profile = reverse(interior(T)[i, j, :])    # the cell's temperature profile, fro
 I, J = Tuple(findfirst(k -> isequal(θ[k, :], profile), CartesianIndices(θ[:, :, 1])))
 
 ccc = (Center(), Center(), Center())
-println("cell centre:                 ", round.((λnode(i, j, 1, T.grid, ccc...), φnode(i, j, 1, T.grid, ccc...)), digits = 4))
-println("GLORYS has this profile at:  ", round.((λ[I], φ[J]), digits = 4))
+println("cell centre:                 ", round.(Float64.((λnode(i, j, 1, T.grid, ccc...), φnode(i, j, 1, T.grid, ccc...))), digits = 4))
+println("GLORYS has this profile at:  ", round.(Float64.((λ[I], φ[J])), digits = 4))
 ```
 
 On `main`:
