@@ -23,12 +23,13 @@ Same Arctic test (GLORYS's own grid, 43–90°N, T and S on 2004-09-01), with th
 
 ### MWE
 
-One ocean cell of the native grid: its centre, and where GLORYS's file has the temperature profile the cell holds.
+One ocean cell of the native grid: its centre, and where GLORYS's file has the temperature profile the cell holds. Run it on `main` and on this branch.
 
 ```julia
+# Run on NumericalEarth `main` and on `fjp/glorys-native-grid`: does a native-grid cell hold GLORYS's values at its centre?
 using NumericalEarth, Oceananigans, Dates, CopernicusMarine
 using Oceananigans.Grids: λnode, φnode
-using NumericalEarth.DataWrangling: Metadatum, BoundingBox, metadata_path, NCDatasets
+using NumericalEarth.DataWrangling: Metadatum, BoundingBox, metadata_path, NCDatasets, longitude_interfaces
 using NumericalEarth.DataWrangling.GLORYS: GLORYSDaily
 
 md = Metadatum(:temperature; dataset = GLORYSDaily(), date = DateTime(2004, 9, 1),
@@ -42,20 +43,29 @@ i, j = 10, 10
 profile = reverse(interior(T)[i, j, :])    # the cell's temperature profile, from the surface down
 I, J = Tuple(findfirst(k -> isequal(θ[k, :], profile), CartesianIndices(θ[:, :, 1])))
 
-ccc = (Center(), Center(), Center())
-println("cell centre:                 ", round.(Float64.((λnode(i, j, 1, T.grid, ccc...), φnode(i, j, 1, T.grid, ccc...))), digits = 4))
-println("GLORYS has this profile at:  ", round.(Float64.((λ[I], φ[J])), digits = 4))
+ccc    = (Center(), Center(), Center())
+centre = round.(Float64.((λnode(i, j, 1, T.grid, ccc...), φnode(i, j, 1, T.grid, ccc...))), digits = 4)
+point  = round.(Float64.((λ[I], φ[J])), digits = 4)
+println("GLORYS longitude interfaces in this NumericalEarth: ", longitude_interfaces(md))
+println("cell centre:                 ", centre)
+println("GLORYS has this profile at:  ", point)
+println(centre == point ? "correct: the cell holds GLORYS's values at its centre" :
+                          "WRONG: the cell holds GLORYS's values from another point")
 ```
 
 On `main`:
 ```
+GLORYS longitude interfaces in this NumericalEarth: (-180, 180)
 cell centre:                 (0.7083, 70.7083)
 GLORYS has this profile at:  (0.6667, 70.75)
+WRONG: the cell holds GLORYS's values from another point
 ```
-With this PR:
+On this branch:
 ```
+GLORYS longitude interfaces in this NumericalEarth: (-180.04166666666666, 179.95833333333334)
 cell centre:                 (0.75, 70.75)
 GLORYS has this profile at:  (0.75, 70.75)
+correct: the cell holds GLORYS's values at its centre
 ```
 
 ### Not changed here
