@@ -10,7 +10,7 @@ model_levels = 50     # the GEBCO cache key: the PanArctic grid with 50 levels t
 model_depth  = 5000
 
 [barotropic]
-sea_floor  = "real"   # the only change from res_15km: shelves, slopes and deep basins (f/H steering)
+sea_floor  = "real"   # shelves, slopes and deep basins (f/H steering)
 flat_depth = 200
 
 [friction]
