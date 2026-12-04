@@ -1,0 +1,32 @@
+# Greenland island-rule test (patch 183): real sea floor (clipped at 5000 m like the model) with drag 1e-3 (NEMO's
+# reference rn_Cd0). res_15km_real is the same with 0.003; res_15km is flat with 0.003. Numerics as the PanArctic model.
+
+architecture = "GPU"
+experiment   = "res_15km_real_cd1e-3"
+
+[grid]
+spacing_km   = 15
+model_levels = 50     # the GEBCO cache key: the PanArctic grid with 50 levels to 5000 m at this spacing
+model_depth  = 5000
+
+[barotropic]
+sea_floor  = "real"   # the only change from res_15km: shelves, slopes and deep basins (f/H steering)
+flat_depth = 200
+
+[friction]
+viscosity   = 0.0          # no explicit viscosity, as the model
+walls       = "freeslip"   # as the model
+bottom_drag = 0.001        # NEMO's reference rn_Cd0 (NEMO adds a background kinetic energy, 2.5e-3 m²/s², not here)
+
+[numerics]
+momentum_advection = "weno5"   # WENOVectorInvariant(order = 5), as the model
+coriolis           = "sphere"
+dt_minutes         = 10
+
+[forcing]
+bering_inflow_Sv = 1.0
+
+[time]
+days             = 180
+diagnostic_hours = 6
+window_days      = 30
