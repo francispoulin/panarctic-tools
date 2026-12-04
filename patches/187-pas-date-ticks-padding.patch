@@ -1,0 +1,116 @@
+From 0c0ce715bca7a8c2a045c690711fa6f197c157ad Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 07:47:28 -0500
+Subject: [PATCH] 187: date ticks: keep the tick on the run's last day, with
+ room on the figure's right for its label
+
+Reverts 186's dropped last tick (a two-month run showed only Sep and Oct) and gives the figures 40 px of padding on the
+right instead of Makie's 16 (date_figure_padding), so the last column's final date is not clipped.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvprztiW47GfoBSX9ay
+---
+ analysis/tsubouchi_comparison.jl |  2 +-
+ plotting/date_ticks.jl           | 12 +++++++-----
+ plotting/gateway_transports.jl   |  2 +-
+ plotting/ocean_content.jl        |  2 +-
+ plotting/sea_ice.jl              |  2 +-
+ 5 files changed, 11 insertions(+), 9 deletions(-)
+
+diff --git a/analysis/tsubouchi_comparison.jl b/analysis/tsubouchi_comparison.jl
+index a097095..fe42e90 100644
+--- a/analysis/tsubouchi_comparison.jl
++++ b/analysis/tsubouchi_comparison.jl
+@@ -202,7 +202,7 @@ write(table_file, text)
+ 
+ quantities = ("volume", "heat", "freshwater")
+ time_axis = date_axis(start_date, 0, run_days)
+-fig = Figure(size = (300 * length(gateways) + 100, 750))
++fig = Figure(size = (300 * length(gateways) + 100, 750), figure_padding = date_figure_padding)
+ for (row, quantity) in enumerate(quantities), (col, (code, name, label)) in enumerate(gateways)
+     ax = Axis(fig[row, col]; xticks = time_axis.xticks, xlabel = row == length(quantities) ? time_axis.xlabel : "",
+               ylabel = col == 1 ? "$quantity ($(tsubouchi_units[quantity]))" : "",
+diff --git a/plotting/date_ticks.jl b/plotting/date_ticks.jl
+index c87b8e9..209d3de 100644
+--- a/plotting/date_ticks.jl
++++ b/plotting/date_ticks.jl
+@@ -1,13 +1,16 @@
+ # Absolute dates on a time axis drawn in days since `start` (a Date or DateTime): ticks on the first of the month,
+ # labelled "Sep 2005", every 1, 2, 3, 4, 6 or 12 months (aligned on January) or every few years, whichever first gives
+-# at most `max_ticks` ticks from `first_day` up to, not including, `last_day` (days since `start`). Spans too short for two month
++# at most `max_ticks` ticks between `first_day` and `last_day` (days since `start`). Spans too short for two month
+ # starts get the 1st, 11th and 21st of each month ("11 Sep 2005"); spans too short for two of those keep the plain
+-# axis in days. Returns the Axis keywords (; xticks, xlabel):
++# axis in days. Returns the Axis keywords (; xticks, xlabel). A tick can fall on the run's last day, at the panel's
++# right edge: figures give the right side room for its label (date_figure_padding).
+ #
+ #   Axis(fig[1, 1]; date_axis(start, first_day, last_day)..., ylabel = "…")
+ 
+ using CairoMakie, Dates
+ 
++const date_figure_padding = (16, 40, 16, 16)   # Figure's (left, right, bottom, top): room for a date at the right edge
++
+ function date_axis(start, first_day, last_day; max_ticks = 4)
+     start = DateTime(start)
+     moment(days) = start + Millisecond(round(Int64, days * 86_400_000))
+@@ -16,8 +19,7 @@ function date_axis(start, first_day, last_day; max_ticks = 4)
+ 
+     first_month = DateTime(year(t₁), month(t₁))
+     first_month < t₁ && (first_month += Month(1))
+-    month_starts = filter(<(t₂), collect(first_month:Month(1):t₂))   # none on the run's last moment: it would sit on
+-                                                                    # the panel's right edge, clipped in the last column
++    month_starts = collect(first_month:Month(1):t₂)
+ 
+     for step in (1, 2, 3, 4, 6, 12, 24, 36, 60, 120)
+         chosen = step ≤ 12 ? filter(t -> (month(t) - 1) % step == 0, month_starts) :
+@@ -29,7 +31,7 @@ function date_axis(start, first_day, last_day; max_ticks = 4)
+     end
+ 
+     tenths = filter(t -> day(t) in (1, 11, 21), collect(floor(t₁, Day):Day(1):t₂))
+-    tenths = filter(t -> t₁ ≤ t < t₂, tenths)
++    tenths = filter(≥(t₁), tenths)
+     2 ≤ length(tenths) || return (; xticks = automatic, xlabel = "days since $(Date(start))")
+     length(tenths) > max_ticks && (tenths = filter(t -> day(t) == 1, tenths))
+     2 ≤ length(tenths) || return (; xticks = automatic, xlabel = "days since $(Date(start))")
+diff --git a/plotting/gateway_transports.jl b/plotting/gateway_transports.jl
+index 15c92c0..84ffb54 100644
+--- a/plotting/gateway_transports.jl
++++ b/plotting/gateway_transports.jl
+@@ -41,7 +41,7 @@ isnothing(glorys) && @warn "No GLORYS transports for the run's days: analysis/va
+ run_length = Dates.value(DateTime(config["time"]["end_date"]) - DateTime(start_date)) / 86_400_000   # days
+ time_axis  = date_axis(start_date, 0, run_length)
+ 
+-fig = Figure(size = (300 * length(section_names) + 100, 750))
++fig = Figure(size = (300 * length(section_names) + 100, 750), figure_padding = date_figure_padding)
+ for (row, quantity) in enumerate(quantities), (col, name) in enumerate(section_names)
+     key = "$(name)_$quantity"
+     ax = Axis(fig[row, col]; xticks = time_axis.xticks, xlabel = row == length(quantities) ? time_axis.xlabel : "",
+diff --git a/plotting/ocean_content.jl b/plotting/ocean_content.jl
+index 0a392d0..c2b442b 100644
+--- a/plotting/ocean_content.jl
++++ b/plotting/ocean_content.jl
+@@ -85,7 +85,7 @@ for set in region_set_names(validation)
+     end
+ 
+     for (name, label, value) in contents
+-        fig = Figure(size = figure_size(R) .+ (0, 90))
++        fig = Figure(size = figure_size(R) .+ (0, 90), figure_padding = date_figure_padding)
+         first_ax = nothing
+         for (r, code) in enumerate(codes)
+             ax = Axis(panel(fig, r, R); title = "$code  $(names[r])",
+diff --git a/plotting/sea_ice.jl b/plotting/sea_ice.jl
+index a77b7f5..d12d950 100644
+--- a/plotting/sea_ice.jl
++++ b/plotting/sea_ice.jl
+@@ -73,7 +73,7 @@ for set in region_set_names(validation)
+     n = length(shown)
+ 
+     function draw(name, label, value; cdr = false, upper = nothing)
+-        fig = Figure(size = figure_size(n) .+ (0, 90))
++        fig = Figure(size = figure_size(n) .+ (0, 90), figure_padding = date_figure_padding)
+         first_ax = nothing
+         for (p, r) in enumerate(shown)
+             ax = Axis(panel(fig, p, n); title = "$(codes[r])  $(region_names[r])",
+-- 
+2.43.0
+
