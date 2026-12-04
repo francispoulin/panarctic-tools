@@ -1,0 +1,173 @@
+From dc45cf313e0ad751012c98a383bdf01f6b77e8bd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 07:37:46 -0500
+Subject: [PATCH] =?UTF-8?q?185:=20absolute=20dates=20on=20the=20time=20axe?=
+ =?UTF-8?q?s=20(Sep=202005,=20=E2=80=A6)=20instead=20of=20days=20since=20t?=
+ =?UTF-8?q?he=20start?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+plotting/date_ticks.jl: date_axis(start, first_day, last_day) gives the Axis keywords (xticks, xlabel) for an axis
+drawn in days since start: ticks on the first of the month labelled "Sep 2005", every 1, 2, 3, 4, 6 or 12 months
+(aligned on January) or every few years, at most 4; short runs get the 1st, 11th and 21st ("11 Sep 2005"); runs too
+short for two ticks keep "days since …". Used by plotting/ocean_content.jl, plotting/sea_ice.jl,
+plotting/gateway_transports.jl and analysis/tsubouchi_comparison.jl (suggested by Nora on #61). The data are still
+plotted in days, so nothing else changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvprztiW47GfoBSX9ay
+---
+ analysis/tsubouchi_comparison.jl |  4 +++-
+ plotting/date_ticks.jl           | 36 ++++++++++++++++++++++++++++++++
+ plotting/gateway_transports.jl   |  6 +++++-
+ plotting/ocean_content.jl        |  7 +++++--
+ plotting/sea_ice.jl              |  4 +++-
+ 5 files changed, 52 insertions(+), 5 deletions(-)
+ create mode 100644 plotting/date_ticks.jl
+
+diff --git a/analysis/tsubouchi_comparison.jl b/analysis/tsubouchi_comparison.jl
+index cf05e72..a097095 100644
+--- a/analysis/tsubouchi_comparison.jl
++++ b/analysis/tsubouchi_comparison.jl
+@@ -27,6 +27,7 @@
+ include("../config.jl")
+ include("../transports.jl")
+ include("../validation_config.jl")   # read_glorys_transports
++include("../plotting/date_ticks.jl")  # absolute dates on the time axes
+ 
+ using CairoMakie, Dates, JLD2, Printf
+ 
+@@ -200,9 +201,10 @@ write(table_file, text)
+ #####
+ 
+ quantities = ("volume", "heat", "freshwater")
++time_axis = date_axis(start_date, 0, run_days)
+ fig = Figure(size = (300 * length(gateways) + 100, 750))
+ for (row, quantity) in enumerate(quantities), (col, (code, name, label)) in enumerate(gateways)
+-    ax = Axis(fig[row, col]; xlabel = row == length(quantities) ? "days since $start_date" : "",
++    ax = Axis(fig[row, col]; xticks = time_axis.xticks, xlabel = row == length(quantities) ? time_axis.xlabel : "",
+               ylabel = col == 1 ? "$quantity ($(tsubouchi_units[quantity]))" : "",
+               title = row == 1 ? label : "")
+     hlines!(ax, 0; color = :black, linewidth = 0.5)
+diff --git a/plotting/date_ticks.jl b/plotting/date_ticks.jl
+new file mode 100644
+index 0000000..2ed73ee
+--- /dev/null
++++ b/plotting/date_ticks.jl
+@@ -0,0 +1,36 @@
++# Absolute dates on a time axis drawn in days since `start` (a Date or DateTime): ticks on the first of the month,
++# labelled "Sep 2005", every 1, 2, 3, 4, 6 or 12 months (aligned on January) or every few years, whichever first gives
++# at most `max_ticks` ticks between `first_day` and `last_day` (days since `start`). Spans too short for two month
++# starts get the 1st, 11th and 21st of each month ("11 Sep 2005"); spans too short for two of those keep the plain
++# axis in days. Returns the Axis keywords (; xticks, xlabel):
++#
++#   Axis(fig[1, 1]; date_axis(start, first_day, last_day)..., ylabel = "…")
++
++using CairoMakie, Dates
++
++function date_axis(start, first_day, last_day; max_ticks = 4)
++    start = DateTime(start)
++    moment(days) = start + Millisecond(round(Int64, days * 86_400_000))
++    days_since_start(t) = Dates.value(t - start) / 86_400_000
++    t₁, t₂ = moment(first_day), moment(last_day)
++
++    first_month = DateTime(year(t₁), month(t₁))
++    first_month < t₁ && (first_month += Month(1))
++    month_starts = collect(first_month:Month(1):t₂)
++
++    for step in (1, 2, 3, 4, 6, 12, 24, 36, 60, 120)
++        chosen = step ≤ 12 ? filter(t -> (month(t) - 1) % step == 0, month_starts) :
++                             filter(t -> month(t) == 1 && year(t) % (step ÷ 12) == 0, month_starts)
++        if 2 ≤ length(chosen) ≤ max_ticks
++            return (; xticks = (days_since_start.(chosen), Dates.format.(chosen, "u yyyy")), xlabel = "")
++        end
++        length(chosen) < 2 && break   # fewer than two month starts in the span: short run
++    end
++
++    tenths = filter(t -> day(t) in (1, 11, 21), collect(floor(t₁, Day):Day(1):t₂))
++    tenths = filter(≥(t₁), tenths)
++    2 ≤ length(tenths) || return (; xticks = automatic, xlabel = "days since $(Date(start))")
++    length(tenths) > max_ticks && (tenths = filter(t -> day(t) == 1, tenths))
++    2 ≤ length(tenths) || return (; xticks = automatic, xlabel = "days since $(Date(start))")
++    return (; xticks = (days_since_start.(tenths), Dates.format.(tenths, "d u yyyy")), xlabel = "")
++end
+diff --git a/plotting/gateway_transports.jl b/plotting/gateway_transports.jl
+index b26d1a6..15c92c0 100644
+--- a/plotting/gateway_transports.jl
++++ b/plotting/gateway_transports.jl
+@@ -12,6 +12,7 @@
+ include("../config.jl")
+ include("../transports.jl")
+ include("../validation_config.jl")   # read_glorys_transports
++include("date_ticks.jl")              # absolute dates on the time axes
+ 
+ using CairoMakie, Dates, JLD2
+ 
+@@ -37,10 +38,13 @@ run_days = Date(config["time"]["start_date"]):Day(1):Date(DateTime(config["time"
+ glorys   = read_glorys_transports(config, run_days)
+ isnothing(glorys) && @warn "No GLORYS transports for the run's days: analysis/validation_diagnostics.jl GLORYS --run $config_file"
+ 
++run_length = Dates.value(DateTime(config["time"]["end_date"]) - DateTime(start_date)) / 86_400_000   # days
++time_axis  = date_axis(start_date, 0, run_length)
++
+ fig = Figure(size = (300 * length(section_names) + 100, 750))
+ for (row, quantity) in enumerate(quantities), (col, name) in enumerate(section_names)
+     key = "$(name)_$quantity"
+-    ax = Axis(fig[row, col]; xlabel = row == length(quantities) ? "days since $start_date" : "",
++    ax = Axis(fig[row, col]; xticks = time_axis.xticks, xlabel = row == length(quantities) ? time_axis.xlabel : "",
+               ylabel = col == 1 ? "$quantity ($(transport_units[quantity]))" : "",
+               title = row == 1 ? replace(name, "_" => " ") : "")
+     hlines!(ax, 0; color = :black, linewidth = 0.5)
+diff --git a/plotting/ocean_content.jl b/plotting/ocean_content.jl
+index 7c06da4..0a392d0 100644
+--- a/plotting/ocean_content.jl
++++ b/plotting/ocean_content.jl
+@@ -20,9 +20,11 @@
+ #   julia +1.13 --project=. plotting/ocean_content.jl config_a.toml config_b.toml ...   (several runs)
+ #   julia +1.13 --project=. plotting/ocean_content.jl config_a.toml config_b.toml --colors red,royalblue
+ #
+-# The time axis is days since the earliest start (see plotting/runs.jl for the runs and colours).
++# The time axis is drawn in days since the earliest start and labelled with dates (see plotting/runs.jl for the runs
++# and colours, plotting/date_ticks.jl for the dates).
+ 
+ include("runs.jl")
++include("date_ticks.jl")   # absolute dates on the time axes
+ 
+ content_depth = Inf   # heat and salt content from the surface down to this depth (m): one of validation.toml's
+                       # depth_bounds, or Inf for the whole water column
+@@ -86,7 +88,8 @@ for set in region_set_names(validation)
+         fig = Figure(size = figure_size(R) .+ (0, 90))
+         first_ax = nothing
+         for (r, code) in enumerate(codes)
+-            ax = Axis(panel(fig, r, R); title = "$code  $(names[r])", xlabel = "days since $(Date(start))")
++            ax = Axis(panel(fig, r, R); title = "$code  $(names[r])",
++                      date_axis(start, days(first_day), days(last_day))...)
+             for (k, d) in enumerate(woa)
+                 steps = woa_steps(d)
+                 isempty(steps) && continue
+diff --git a/plotting/sea_ice.jl b/plotting/sea_ice.jl
+index 08e8ef4..a77b7f5 100644
+--- a/plotting/sea_ice.jl
++++ b/plotting/sea_ice.jl
+@@ -20,6 +20,7 @@
+ #   julia +1.13 --project=. plotting/sea_ice.jl config_a.toml config_b.toml ...   (several runs; --colors as in runs.jl)
+ 
+ include("runs.jl")
++include("date_ticks.jl")   # absolute dates on the time axes
+ 
+ using Printf
+ 
+@@ -75,7 +76,8 @@ for set in region_set_names(validation)
+         fig = Figure(size = figure_size(n) .+ (0, 90))
+         first_ax = nothing
+         for (p, r) in enumerate(shown)
+-            ax = Axis(panel(fig, p, n); title = "$(codes[r])  $(region_names[r])", xlabel = "days since $(Date(start))")
++            ax = Axis(panel(fig, p, n); title = "$(codes[r])  $(region_names[r])",
++                      date_axis(start, day_axis(first_day), day_axis(last_day))...)
+             for (k, d) in enumerate(runs)
+                 label_k = length(runs) == 1 ? "model" : d.experiment
+                 lines!(ax, day_axis(d.dates .+ d.window / 2), value(d)[r, :]; color = run_colors[k], label = label_k)
+-- 
+2.43.0
+
