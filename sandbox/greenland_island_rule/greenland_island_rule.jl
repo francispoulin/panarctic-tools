@@ -221,7 +221,7 @@ for (name, A) in ir_box_area
     sum(A) > 0 || @warn "Sea-level box $name has no wet cell on this grid"
 end
 
-ir_columns = vcat(["day", "eta_mean_cm", "max_speed"], ir_section_names, ["head_$(first(h))_cm" for h in ir_heads])
+ir_columns = vcat(["day", "eta_mean_cm", "max_speed", "max_lon", "max_lat", "max_depth"], ir_section_names, ["head_$(first(h))_cm" for h in ir_heads])
 ir_rows = Dict{String, Float64}[]
 ir_csv = joinpath(ir_output_dir, "island_rule.csv")
 open(io -> println(io, join(ir_columns, ",")), ir_csv, "w")
@@ -230,9 +230,13 @@ ir_area_mean(field_values, A) = sum(A) > 0 ? sum(A .* field_values) / sum(A) : N
 
 function ir_record(sim)
     η = Array(interior(ir_η, :, :, 1))
+    # Where the flow is fastest: the larger of |u| and |v| on each cell's west and south faces
+    speed = max.(abs.(Array(interior(ir_u, 1:ir_Nx, 1:ir_Ny, 1))), abs.(Array(interior(ir_v, 1:ir_Nx, 1:ir_Ny, 1))))
+    fastest = argmax(ifelse.(isnan.(speed), Inf, speed))
     row = Dict{String, Float64}("day" => sim.model.clock.time / day,
                                 "eta_mean_cm" => 100 * ir_area_mean(η, ir_area),
-                                "max_speed" => max(maximum(abs, ir_u), maximum(abs, ir_v)))
+                                "max_speed" => max(maximum(abs, ir_u), maximum(abs, ir_v)),
+                                "max_lon" => ir_λ[fastest], "max_lat" => ir_φ[fastest], "max_depth" => -ir_zb[fastest])
     for name in ir_section_names
         row[name] = haskey(ir_volume_fields, name) ? first(Array(interior(compute!(ir_volume_fields[name])))) : NaN
     end
@@ -248,9 +252,10 @@ ir_wall_clock = Ref(time_ns())
 function ir_progress(sim)
     isempty(ir_rows) && return nothing
     r = last(ir_rows)
-    @info @sprintf("day %5.1f: Bering %+.3f, Davis %+.3f, Fram + BSO %+.3f, Atlantic edge %+.3f Sv; max speed %.3f m/s; wall %s",
+    @info @sprintf("day %5.1f: Bering %+.3f, Davis %+.3f, Fram + BSO %+.3f, Atlantic edge %+.3f Sv; max speed %.3f m/s at (%.1f°E, %.1f°N, %.0f m); wall %s",
                    r["day"], r["bering_strait"], r["davis_strait"], r["fram_strait"] + r["barents_sea_opening"],
-                   r["atlantic_boundary"], r["max_speed"], prettytime(1e-9 * (time_ns() - ir_wall_clock[])))
+                   r["atlantic_boundary"], r["max_speed"], r["max_lon"], r["max_lat"], r["max_depth"],
+                   prettytime(1e-9 * (time_ns() - ir_wall_clock[])))
     ir_wall_clock[] = time_ns()
     return nothing
 end
@@ -261,7 +266,7 @@ end
 
 ir_simulation = Simulation(ir_model; Δt = ir_Δt, stop_time = ir_stop_days * day)
 add_callback!(ir_simulation, ir_record, TimeInterval(ir_sample_hours * hour))
-add_callback!(ir_simulation, ir_progress, TimeInterval(10 * day))
+add_callback!(ir_simulation, ir_progress, TimeInterval(ir_setting("time", "progress_days", 10) * day))
 ir_start = time_ns()
 run!(ir_simulation)
 @info "Run done in $(prettytime(1e-9 * (time_ns() - ir_start)))"
@@ -287,6 +292,14 @@ ir_closure_residual(m) = m["bering_strait"] + m["davis_strait"] + m["fram_strait
 ir_summary_file = joinpath(ir_output_dir, "island_rule.md")
 open(ir_summary_file, "w") do io
     println(io, "# Greenland island rule, Phase A: $ir_experiment\n")
+    if ir_end_day < ir_stop_days - ir_sample_hours / 24
+        last_finite = findlast(r -> isfinite(r["max_speed"]), ir_rows)
+        println(io, @sprintf("**STOPPED EARLY at day %.2f of %d (NaN).** ", ir_end_day, ir_stop_days) *
+                    (isnothing(last_finite) ? "No finite sample.\n" :
+                     @sprintf("Last finite sample, day %.2f: max speed %.2f m/s at %.1f°E, %.1f°N, %.0f m deep. The tables below are not meaningful.\n",
+                              ir_rows[last_finite]["day"], ir_rows[last_finite]["max_speed"], ir_rows[last_finite]["max_lon"],
+                              ir_rows[last_finite]["max_lat"], ir_rows[last_finite]["max_depth"])))
+    end
     println(io, @sprintf("Sea floor %s, ν = %g m² s⁻¹, %s coasts, Cd = %g, advection %s, Coriolis %s, %g km, %g days, Δt = %s. ",
                          ir_sea_floor, ir_ν, ir_walls, ir_Cd, ir_advection, ir_rotation, ir_spacing_km, ir_end_day,
                          prettytime(ir_Δt)) *
@@ -312,7 +325,8 @@ open(ir_summary_file, "w") do io
 
     println(io, "\n## Island rule (their Eq. 3; f₁, f₂, f₃ at 80°N, 60°N, 69.5°N)\n")
     r_run = ir_effective_friction(ir_west(ir_last))
-    println(io, @sprintf("- Effective R L/W of this run: %.3f f₁ (from its west fraction).", r_run / ir_f₁))
+    ir_rotation == "sphere" &&
+        println(io, @sprintf("- Effective R L/W of this run: %.3f f₁ (from its west fraction).", r_run / ir_f₁))
     if haskey(ir_target, "west")
         println(io, @sprintf("- Effective R L/W of their model in this case: %.3f f₁.", ir_effective_friction(ir_target["west"]) / ir_f₁))
     end

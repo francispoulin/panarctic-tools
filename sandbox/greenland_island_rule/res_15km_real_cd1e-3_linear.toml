@@ -1,0 +1,34 @@
+# Greenland island-rule test (patch 184): res_15km_real_cd1e-3 (183) with linear dynamics (no momentum advection), the
+# only change. 183 and its 0.003 twin (182) blew up by day 7 and 12; A3/A4 (same sea floor, depth, Δt, no advection) did
+# not. Stable here → WENO momentum advection on the one-layer real-depth grid is the cause, not gravity waves or drag.
+
+architecture = "GPU"
+experiment   = "res_15km_real_cd1e-3_linear"
+
+[grid]
+spacing_km   = 15
+model_levels = 50     # the GEBCO cache key: the PanArctic grid with 50 levels to 5000 m at this spacing
+model_depth  = 5000
+
+[barotropic]
+sea_floor  = "real"   # shelves, slopes and deep basins (f/H steering)
+flat_depth = 200
+
+[friction]
+viscosity   = 0.0          # no explicit viscosity, as the model
+walls       = "freeslip"   # as the model
+bottom_drag = 0.001        # NEMO's reference rn_Cd0 (NEMO adds a background kinetic energy, 2.5e-3 m²/s², not here)
+
+[numerics]
+momentum_advection = "none"    # the only change from 183
+coriolis           = "sphere"
+dt_minutes         = 10
+
+[forcing]
+bering_inflow_Sv = 1.0
+
+[time]
+days             = 180
+diagnostic_hours = 6
+progress_days    = 1     # a progress line (with where the flow is fastest) every model day
+window_days      = 30
