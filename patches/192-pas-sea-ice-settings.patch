@@ -1,0 +1,128 @@
+From 4fca25b7d477274092bf52fb909358a6db8a2d23 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 13:44:51 -0500
+Subject: [PATCH] =?UTF-8?q?192:=20[sea=5Fice]=20settings:=20salinity,=20ic?=
+ =?UTF-8?q?e=E2=80=93ocean=20drag,=20P*,=20EVP,=20conductivities,=20albedo?=
+ =?UTF-8?q?=20(defaults=20unchanged)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ice_salinity, ice_ocean_drag_coefficient, ice_compressive_strength, minimum_plastic_stress, evp_substeps,
+ice_conductivity, snow_conductivity and albedo ("constant" or "ccsm3", NumericalEarth's SeaIceAlbedo), each defaulting
+to NumericalEarth's or ClimaSeaIce's value, so a config without them builds the same sea ice as before. GLORYS12's LIM2
+values are listed next to them in panarctic.jl. Ported from fjp/test-098 (its patches 075 and 145's keyword settings);
+the LIM2 overrides (lead closing, LIM2 heat flux) are the next patch.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvprztiW47GfoBSX9ay
+---
+ README.md    |  2 ++
+ config.toml  |  2 ++
+ panarctic.jl | 49 ++++++++++++++++++++++++++++++++++++++++++++++---
+ 3 files changed, 50 insertions(+), 3 deletions(-)
+
+diff --git a/README.md b/README.md
+index da66b82..5e6c29b 100644
+--- a/README.md
++++ b/README.md
+@@ -43,6 +43,8 @@ Vertical mixing is CATKE by default. `[ocean] closure = "NEMO"` uses NEMO's TKE
+ 
+ The turbulent air–sea and air–ice fluxes are NumericalEarth's (Monin–Obukhov similarity) by default; `[ocean] air_sea_fluxes = "core"` and `[sea_ice] air_ice_fluxes = "core"` use the CORE bulk formulae of Large & Yeager instead, as GLORYS12 and OMIP-2 do (see `panarctic.jl`).
+ 
++The sea ice's salinity, ice–ocean drag, compressive strength, EVP settings, conductivities and albedo can be set in `[sea_ice]`; the defaults are NumericalEarth's and ClimaSeaIce's, and `panarctic.jl` lists GLORYS12's LIM2 values next to them.
++
+ Each run has an experiment name (`experiment` in the config). Its output goes to `output_dir/<experiment>/` (default `output/test/`, relative to where you run), together with copies of the config file that ran it and of its folders (`config.toml`, `paths.toml`, replaced by each run of the experiment): time averages (daily by default) of the 3D ocean (T, S, u, v), the free surface and the sea ice (`arctic_ocean.jld2`, `arctic_sea_ice.jld2`), and checkpoints of the full model state (`arctic_checkpoint*.jld2`). The averaging and checkpoint intervals are set in `[output]` in the config.
+ 
+ To continue a run from its latest checkpoint, set `restart = true` and run again with the same experiment name. The run still ends at `end_date`.
+diff --git a/config.toml b/config.toml
+index 4cf9e14..97784d8 100644
+--- a/config.toml
++++ b/config.toml
+@@ -24,6 +24,8 @@ air_sea_fluxes = "similarity"   # turbulent air–sea fluxes: "similarity" (Nume
+ [sea_ice]
+ air_ice_fluxes = "similarity"   # turbulent air–ice fluxes: "similarity" or "core" (constant coefficients, air_ice_transfer_coefficient,
+                                 # 1.63e-3 by default)
++# Other [sea_ice] settings (salinity, ice–ocean drag, P*, EVP, conductivities, albedo) are listed in panarctic.jl; their
++# defaults are NumericalEarth's and ClimaSeaIce's.
+ 
+ [time]
+ start_date = 1993-01-01   # initial condition (GLORYS); the run starts at 00:00 on this date
+diff --git a/panarctic.jl b/panarctic.jl
+index 81b0fef..d160abf 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -24,7 +24,11 @@ cp(joinpath(@__DIR__, "sections.toml"), joinpath(output_dir, "sections.toml"); f
+ using Oceananigans.BoundaryConditions: ObliqueRadiation, TracerReservoir
+ using Oceananigans.ImmersedBoundaries: immersed_inactive_node
+ using Printf
+-using ClimaSeaIce: IncrementalRemapping
++using ClimaSeaIce: IncrementalRemapping, snow_slab_thermodynamics, PrescribedTemperature
++using ClimaSeaIce.Rheologies: ElastoViscoPlasticRheology
++using ClimaSeaIce.SeaIceDynamics: SplitExplicitSolver
++using NumericalEarth.SeaIces: sea_ice_dynamics
++using NumericalEarth.Radiations: SeaIceAlbedo, SurfaceRadiationProperties
+ using NumericalEarth.EarthSystemModels: reference_density, heat_capacity
+ using NumericalEarth.EarthSystemModels.InterfaceComputations: LargeYeagerTransferCoefficients
+ 
+@@ -101,8 +105,44 @@ child = ocean.model.child   # the regional ocean model; ocean.model also holds t
+ # the thickness h = volume / area stays bounded where the concentration is small; it needs forward-Euler steps
+ # (the NumericalEarth default) and an ice Courant number below one. WENO advected h and ℵ separately and inflated
+ # h to hundreds of metres in nearly ice-free cells (#29).
++#
++# [sea_ice] settings, each with NumericalEarth's or ClimaSeaIce's value as the default (GLORYS12's LIM2, ORCA-LIM, in
++# brackets where it differs; GLORYS12's own values are not published, these are LIM2's reference values):
++#   ice_salinity = 4                    salinity of sea ice, g/kg (6)
++#   ice_ocean_drag_coefficient = 5.5e-3 ice–ocean drag (5e-3)
++#   ice_compressive_strength = 27500    P*, N/m² (20 000)
++#   minimum_plastic_stress = 2e-9       the EVP's minimum deformation rate Δ, s⁻¹ (LIM2's creep limit 1e-8)
++#   evp_substeps = 150                  EVP substeps per time step
++#   ice_conductivity = 2                W m⁻¹ K⁻¹ (2.034)
++#   snow_conductivity = 0.31            W m⁻¹ K⁻¹ (0.22)
++#   albedo = "constant"                 0.7, or "ccsm3": NumericalEarth's SeaIceAlbedo (Briegleb et al. 2004), lower for
++#                                       melting ice and snow and for thin ice, closer to LIM2's state-dependent albedo
++ice_salinity               = get(sea_ice_settings, "ice_salinity", 4)
++ice_ocean_drag_coefficient = get(sea_ice_settings, "ice_ocean_drag_coefficient", 5.5e-3)
++ice_compressive_strength   = get(sea_ice_settings, "ice_compressive_strength", 27500)
++minimum_plastic_stress     = get(sea_ice_settings, "minimum_plastic_stress", 2e-9)
++evp_substeps               = get(sea_ice_settings, "evp_substeps", 150)
++ice_conductivity           = get(sea_ice_settings, "ice_conductivity", 2)
++snow_conductivity          = get(sea_ice_settings, "snow_conductivity", nothing)   # nothing: NumericalEarth's snow (0.31)
++albedo                     = get(sea_ice_settings, "albedo", "constant")
++albedo in ("constant", "ccsm3") || error("[sea_ice] albedo must be \"constant\" or \"ccsm3\", not \"$albedo\"")
++
++dynamics = sea_ice_dynamics(child.grid, ocean; sea_ice_ocean_drag_coefficient = ice_ocean_drag_coefficient,
++                            rheology = ElastoViscoPlasticRheology(; ice_compressive_strength, minimum_plastic_stress),
++                            solver = SplitExplicitSolver(child.grid; substeps = evp_substeps))
++
++# NumericalEarth's default snow (sea_ice_simulation.jl), with another conductivity
++snow_kw = isnothing(snow_conductivity) ? (;) :
++    (; snow_thermodynamics = snow_slab_thermodynamics(child.grid; conductivity = Float64(snow_conductivity),
++             top_heat_boundary_condition = PrescribedTemperature(Field{Center, Center, Nothing}(child.grid).data)))
++
++@info "Sea ice: salinity $ice_salinity, ice–ocean drag $ice_ocean_drag_coefficient, P* $ice_compressive_strength N/m², " *
++      "minimum Δ $minimum_plastic_stress s⁻¹, EVP substeps $evp_substeps, conductivity $ice_conductivity W/m/K (ice), " *
++      "$(something(snow_conductivity, 0.31)) W/m/K (snow), albedo $albedo"
++
+ sea_ice = nested_sea_ice_simulation(ocean, dataset; dates = (start_date, end_date), dir_kw...,
+-                                    advection = IncrementalRemapping(), timestepper = :ForwardEuler)
++                                    advection = IncrementalRemapping(), timestepper = :ForwardEuler,
++                                    ice_salinity, dynamics, conductivity = Float64(ice_conductivity), snow_kw...)
+ 
+ # nested_sea_ice_simulation sets the GLORYS NaN (land, open water) to zero. Also make the concentration lie in
+ # [0, 1], and thickness and concentration either both zero or both positive.
+@@ -149,7 +189,10 @@ else
+ end
+ 
+ atmosphere    = JRA55PrescribedAtmosphere(arch; jra55..., dir_kw...)
+-radiation     = JRA55PrescribedRadiation(arch; jra55..., dir_kw...)
++radiation_kw  = albedo == "constant" ? (;) :
++    (; sea_ice_surface = SurfaceRadiationProperties(SeaIceAlbedo(sea_ice.model.ice_thickness, sea_ice.model.snow_thickness,
++                                                                 sea_ice.model.ice_thermodynamics.top_surface_temperature), 1.0))
++radiation     = JRA55PrescribedRadiation(arch; jra55..., dir_kw..., radiation_kw...)
+ land          = JRA55PrescribedLand(child.grid; jra55..., dir_kw...)
+ 
+ # Turbulent air–sea and air–ice fluxes. The defaults are NumericalEarth's: Monin–Obukhov similarity, over open water with
+-- 
+2.43.0
+

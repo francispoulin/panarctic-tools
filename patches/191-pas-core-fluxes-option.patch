@@ -1,0 +1,114 @@
+From f405e869b9af259ac5a3d8f6a3e93c6e5ac5ed59 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 13:43:37 -0500
+Subject: [PATCH] 191: [ocean] air_sea_fluxes and [sea_ice] air_ice_fluxes =
+ "core": CORE bulk formulae as an option
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+"similarity" (default, NumericalEarth's Monin–Obukhov similarity, unchanged) or "core": over open water the NCAR/CORE
+bulk formulae of Large & Yeager (LargeYeagerTransferCoefficients, 5 fixed iterations), over sea ice constant transfer
+coefficients ([sea_ice] air_ice_transfer_coefficient, 1.63e-3 by default), as NEMO's CORE bulk in GLORYS12 and OMIP-2.
+Ported from fjp/test-098 (its patches 138, 139, and 145's air_ice_transfer_coefficient). config.toml gets the two
+settings at their defaults and a [sea_ice] section.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvprztiW47GfoBSX9ay
+---
+ README.md    |  2 ++
+ config.toml  |  5 +++++
+ panarctic.jl | 34 +++++++++++++++++++++++++++++++++-
+ 3 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/README.md b/README.md
+index a03a552..da66b82 100644
+--- a/README.md
++++ b/README.md
+@@ -41,6 +41,8 @@ The ocean and sea ice are nested in GLORYS with NumericalEarth's `nested_ocean_s
+ 
+ Vertical mixing is CATKE by default. `[ocean] closure = "NEMO"` uses NEMO's TKE scheme instead, as GLORYS12 runs it (`nemo_parameters = "glorys12"`): [`nemo_tke_vertical_diffusivity.jl`](nemo_tke_vertical_diffusivity.jl), loaded into Oceananigans at run time until [Oceananigans.jl#6619](https://github.com/CliMA/Oceananigans.jl/pull/6619) is merged, with its parameter sets in [`nemo_tke_presets.jl`](nemo_tke_presets.jl). `config_smoke_test_nemo.toml` is the smoke test with it.
+ 
++The turbulent air–sea and air–ice fluxes are NumericalEarth's (Monin–Obukhov similarity) by default; `[ocean] air_sea_fluxes = "core"` and `[sea_ice] air_ice_fluxes = "core"` use the CORE bulk formulae of Large & Yeager instead, as GLORYS12 and OMIP-2 do (see `panarctic.jl`).
++
+ Each run has an experiment name (`experiment` in the config). Its output goes to `output_dir/<experiment>/` (default `output/test/`, relative to where you run), together with copies of the config file that ran it and of its folders (`config.toml`, `paths.toml`, replaced by each run of the experiment): time averages (daily by default) of the 3D ocean (T, S, u, v), the free surface and the sea ice (`arctic_ocean.jld2`, `arctic_sea_ice.jld2`), and checkpoints of the full model state (`arctic_checkpoint*.jld2`). The averaging and checkpoint intervals are set in `[output]` in the config.
+ 
+ To continue a run from its latest checkpoint, set `restart = true` and run again with the same experiment name. The run still ends at `end_date`.
+diff --git a/config.toml b/config.toml
+index 0fe540c..4cf9e14 100644
+--- a/config.toml
++++ b/config.toml
+@@ -19,6 +19,11 @@ bottom           = "partial"     # "partial": bottom cells cut at the sea floor;
+ [ocean]
+ closure = "CATKE"   # vertical mixing: "CATKE" or "NEMO" (NEMO's TKE scheme, as in GLORYS12; see panarctic.jl for its options)
+ # nemo_parameters = "glorys12"   # with closure = "NEMO": "reference" (the default, NEMO 3.6–4.x namelist) or "glorys12"
++air_sea_fluxes = "similarity"   # turbulent air–sea fluxes: "similarity" (NumericalEarth's) or "core" (Large & Yeager, as GLORYS12)
++
++[sea_ice]
++air_ice_fluxes = "similarity"   # turbulent air–ice fluxes: "similarity" or "core" (constant coefficients, air_ice_transfer_coefficient,
++                                # 1.63e-3 by default)
+ 
+ [time]
+ start_date = 1993-01-01   # initial condition (GLORYS); the run starts at 00:00 on this date
+diff --git a/panarctic.jl b/panarctic.jl
+index 5d25360..81b0fef 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -26,6 +26,7 @@ using Oceananigans.ImmersedBoundaries: immersed_inactive_node
+ using Printf
+ using ClimaSeaIce: IncrementalRemapping
+ using NumericalEarth.EarthSystemModels: reference_density, heat_capacity
++using NumericalEarth.EarthSystemModels.InterfaceComputations: LargeYeagerTransferCoefficients
+ 
+ # ## Ocean, nested in GLORYS
+ #
+@@ -50,6 +51,7 @@ bc = config["boundaries"]
+ #   nemo_surface_tke                    surface TKE = this × u★² (rn_ebb; default: the preset's, 67.83 or 3.75)
+ #   nemo_convective_diffusivity = 100   tracer diffusivity (m²/s) where N² < 0 (rn_evd; 0 = off)
+ ocean_settings = get(config, "ocean", Dict{String, Any}())
++sea_ice_settings = get(config, "sea_ice", Dict{String, Any}())
+ closure_name = get(ocean_settings, "closure", "CATKE")
+ closure_name in ("CATKE", "NEMO") || error("[ocean] closure must be \"CATKE\" or \"NEMO\", not \"$closure_name\"")
+ closure_name == "NEMO" && include("nemo_tke_presets.jl")   # on its own line: loads the closure into Oceananigans first
+@@ -150,7 +152,37 @@ atmosphere    = JRA55PrescribedAtmosphere(arch; jra55..., dir_kw...)
+ radiation     = JRA55PrescribedRadiation(arch; jra55..., dir_kw...)
+ land          = JRA55PrescribedLand(child.grid; jra55..., dir_kw...)
+ 
+-coupled_model = EarthSystemModel(; ocean, sea_ice, land, atmosphere, radiation)
++# Turbulent air–sea and air–ice fluxes. The defaults are NumericalEarth's: Monin–Obukhov similarity, over open water with
++# a constant Charnock parameter of 0.02 (15–30 % more wind stress than CORE above 4 m/s) and over sea ice with the same
++# roughness, so the drag grows with the wind. "core" uses the NCAR/CORE bulk formulae of Large & Yeager (2004, 2009)
++# instead, as NEMO's CORE bulk in GLORYS12 and the OMIP-2 protocol (JRA55-do):
++#   [ocean]   air_sea_fluxes = "core"         over open water: neutral drag 2.7/U + 0.142 + 0.0764 U (×1e-3, capped above
++#                                             33 m/s), L&Y's Stanton and Dalton numbers, stability corrections, 5 iterations
++#   [sea_ice] air_ice_fluxes = "core"         over sea ice: constant transfer coefficients for momentum, heat and vapour,
++#   [sea_ice] air_ice_transfer_coefficient    1.63e-3 by default (CORE/CICE; NEMO 3.6's sbcblk_core has 1.4e-3, as LIM2)
++# Heat and vapour coefficients change too, not only the drag.
++air_sea_fluxes = get(ocean_settings, "air_sea_fluxes", "similarity")
++air_ice_fluxes = get(sea_ice_settings, "air_ice_fluxes", "similarity")
++air_sea_fluxes in ("similarity", "core") || error("[ocean] air_sea_fluxes must be \"similarity\" or \"core\", not \"$air_sea_fluxes\"")
++air_ice_fluxes in ("similarity", "core") || error("[sea_ice] air_ice_fluxes must be \"similarity\" or \"core\", not \"$air_ice_fluxes\"")
++air_ice_transfer_coefficient = Float64(get(sea_ice_settings, "air_ice_transfer_coefficient", 1.63e-3))
++
++interface_kw = (;)   # the flux formulations for EarthSystemModel; empty: NumericalEarth's defaults
++if air_sea_fluxes == "core"
++    core_ocean_fluxes = CoefficientBasedFluxes(eltype(child.grid);
++                                               transfer_coefficients = LargeYeagerTransferCoefficients(eltype(child.grid)),
++                                               solver_stop_criteria = FixedIterations(5))
++    interface_kw = merge(interface_kw, (; atmosphere_ocean_fluxes = core_ocean_fluxes))
++end
++if air_ice_fluxes == "core"
++    core_ice_fluxes = CoefficientBasedFluxes(eltype(child.grid);
++                                             transfer_coefficients = ntuple(_ -> air_ice_transfer_coefficient, 3))
++    interface_kw = merge(interface_kw, (; atmosphere_sea_ice_fluxes = core_ice_fluxes))
++end
++@info "Air–sea fluxes: $air_sea_fluxes; air–ice fluxes: $air_ice_fluxes" *
++      (air_ice_fluxes == "core" ? " (transfer coefficient $air_ice_transfer_coefficient)" : "")
++
++coupled_model = EarthSystemModel(; ocean, sea_ice, land, atmosphere, radiation, interface_kw...)
+ 
+ # ## Simulation
+ 
+-- 
+2.43.0
+
