@@ -1,0 +1,37 @@
+# Greenland island-rule test, Phase A (patch 177): flat 200 m, reduced friction
+# Run: see the header of greenland_island_rule.jl. Targets: Joyce & Proshutinsky (2007), Table 2 (no wind, 1 Sv Bering).
+
+architecture = "GPU"   # "GPU" or "CPU"
+experiment   = "A2_flat_reduced"
+
+[grid]
+spacing_km   = 15     # as panarctic.jl's 15 km grid (their model: 13.89 km)
+model_levels = 50     # levels and depth of the PanArctic grid whose GEBCO regridding is cached (15 km nz50)
+model_depth  = 5000
+
+[barotropic]
+sea_floor  = "flat"   # "flat", "flat_shallow_kept" (depths < flat_depth kept) or "real" (clipped at model_depth)
+flat_depth = 200
+
+[friction]
+viscosity   = 4e3     # Laplacian, m² s⁻¹ (theirs: 1e4 normal, 4e3 reduced)
+walls       = "noslip"
+bottom_drag = 0.0     # quadratic (theirs: 0.0026 normal, 0 reduced)
+
+[numerics]
+momentum_advection = "none"     # linear, as the island rule
+coriolis           = "sphere"   # "sphere" or "fplane"
+fplane_latitude    = 75
+dt_minutes         = 10
+
+[forcing]
+bering_inflow_Sv = 1.0
+
+[time]
+days             = 180   # their runs were steady after ~3 months; barotropic Rossby waves at 200 m need ~2.5 months to cross
+diagnostic_hours = 6
+window_days      = 30
+
+[target]
+west = 0.35
+east = 0.65
