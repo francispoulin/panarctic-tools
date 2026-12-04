@@ -1,0 +1,175 @@
+From 8a9d8872c3489b5c58a19619d5269e1f2b148a6a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 20:31:33 -0500
+Subject: [PATCH] 174: GLORYS read from domain-wide files;
+ analysis/download_glorys.jl downloads them ahead
+
+read_glorys cuts a region out of the domain-wide file of the variable and day (downloaded if missing), unless the
+region already has files of its own (its static file is on disk), which it keeps using so that earlier results keep
+their exact cells. analysis/download_glorys.jl downloads the domain-wide files for a range of days and variables, day by
+day, skipping files already there, with retries and an estimate of the time left.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvnbQDNZva9zGyHWKnC
+---
+ analysis/download_glorys.jl | 76 +++++++++++++++++++++++++++++++++++++
+ validation/glorys.jl        | 35 ++++++++++++-----
+ 2 files changed, 102 insertions(+), 9 deletions(-)
+ create mode 100644 analysis/download_glorys.jl
+
+diff --git a/analysis/download_glorys.jl b/analysis/download_glorys.jl
+new file mode 100644
+index 0000000..6ed8aad
+--- /dev/null
++++ b/analysis/download_glorys.jl
+@@ -0,0 +1,76 @@
++# Download GLORYS over the whole domain (all longitudes, φ_south to 90°N, all depths), one file per variable and day,
++# into data_dir (paths.toml or your paths_local.toml), so that analyses never wait for downloads: validation/glorys.jl
++# cuts every region out of these files. Files already on disk are skipped; the days go in order, all variables of a day
++# before the next day, so an interrupted download leaves whole days. Serial (one request at a time to Copernicus Marine).
++#
++#   julia +1.13 --project=. analysis/download_glorys.jl --from 2004-09-01 --to 2006-09-01
++#
++# or in a REPL (a new module name per run):
++#
++#   empty!(ARGS); append!(ARGS, ["--from", "2004-09-01", "--to", "2006-09-01"])
++#   @eval module GlorysDownload1; include("analysis/download_glorys.jl"); end
++#
++# Options: --from, --to (first and last day, both included), --variables (comma-separated, default: all nine below),
++# --dry-run (count what is missing and stop). One 3-D variable is ~0.23 GB per day; check the free space first.
++
++include("../validation_config.jl")   # data_dir, command_line_option
++include("../domain.jl")              # φ_south
++include("../validation/glorys.jl")
++
++using Dates
++
++download_glorys_variables = [:temperature, :salinity, :u_velocity, :v_velocity, :free_surface,
++                             :sea_ice_concentration, :sea_ice_thickness, :sea_ice_u_velocity, :sea_ice_v_velocity]
++
++download_glorys_first_day = Date(command_line_option("from", "2004-09-01"))
++download_glorys_last_day  = Date(command_line_option("to", "2006-09-01"))
++download_glorys_names     = Symbol.(split(command_line_option("variables", join(download_glorys_variables, ",")), ","))
++download_glorys_dry_run   = "--dry-run" in ARGS
++
++download_glorys_metadatum(name, day) =
++    Metadatum(name; dataset = GLORYSDaily(), date = DateTime(day), region = glorys_domain_region(), dir = glorys_dir)
++
++function download_glorys_missing(days, names)
++    return [(day, name) for day in days for name in names
++            if !isfile(metadata_path(download_glorys_metadatum(name, day)))]
++end
++
++# One file, a few tries 30 s apart; a file left by a failed try is removed first
++function download_glorys_file(name, day; tries = 3)
++    metadatum = download_glorys_metadatum(name, day)
++    for attempt in 1:tries
++        try
++            return Downloads.download(metadatum)
++        catch error
++            path = metadata_path(metadatum)
++            isfile(path) && rm(path)
++            attempt == tries && rethrow()
++            @warn "GLORYS $name $day: try $attempt failed ($(sprint(showerror, error)[1:min(end, 200)])); again in 30 s"
++            sleep(30)
++        end
++    end
++end
++
++function download_glorys(days, names; dry_run = false)
++    static = Metadatum(:depth; dataset = GLORYSStatic(), region = glorys_domain_region(), dir = glorys_dir)
++    isfile(metadata_path(static)) || dry_run || Downloads.download(static)
++
++    missing_files = download_glorys_missing(days, names)
++    @info "GLORYS over the domain, $(first(days)) to $(last(days)), $(join(names, ", ")): " *
++          "$(length(missing_files)) of $(length(days) * length(names)) files to download, into $glorys_dir"
++    dry_run && return nothing
++
++    started = time()
++    for (n, (day, name)) in enumerate(missing_files)
++        download_glorys_file(name, day)
++        elapsed = (time() - started) / 3600
++        remaining = elapsed / n * (length(missing_files) - n)
++        @info @sprintf("GLORYS %s %s: %d of %d done, %.1f h so far, ~%.1f h to go", name, day, n,
++                       length(missing_files), elapsed, remaining)
++    end
++    @info "GLORYS download done"
++    return nothing
++end
++
++download_glorys(download_glorys_first_day:Day(1):download_glorys_last_day, download_glorys_names;
++                dry_run = download_glorys_dry_run)
+diff --git a/validation/glorys.jl b/validation/glorys.jl
+index a43f353..00c2f00 100644
+--- a/validation/glorys.jl
++++ b/validation/glorys.jl
+@@ -6,7 +6,7 @@
+ 
+ using NumericalEarth, Dates
+ using CopernicusMarine   # enables the GLORYS download extension
+-using NumericalEarth.DataWrangling: BoundingBox, Metadatum, NCDatasets, Downloads, default_download_directory
++using NumericalEarth.DataWrangling: BoundingBox, Metadatum, NCDatasets, Downloads, default_download_directory, metadata_path
+ using NumericalEarth.DataWrangling.GLORYS: GLORYSDaily, GLORYSMonthly, GLORYSStatic, GLORYS_dataset_variable_names
+ using .NCDatasets: Dataset, dimnames
+ using Printf
+@@ -14,24 +14,41 @@ using Oceananigans.BoundaryConditions: fill_halo_regions!
+ 
+ glorys_dir = isempty(data_dir) ? default_download_directory(GLORYSDaily()) : data_dir
+ 
+-# A GLORYS variable over `region` (one day or month, or static), with NaN on land: (; lon, lat, depth, data)
++# GLORYS over the whole domain: one file per variable and day (or month), shared by every region and analysis
++# (analysis/download_glorys.jl downloads them ahead)
++glorys_domain_region() = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++
++# The indices of `coordinates` (increasing) within `bounds`
++function glorys_index_range(coordinates, bounds)
++    first_index, last_index = findfirst(>=(bounds[1]), coordinates), findlast(<=(bounds[2]), coordinates)
++    (isnothing(first_index) || isnothing(last_index) || first_index > last_index) &&
++        error("GLORYS's domain files have no points in $bounds")
++    return first_index:last_index
++end
++
++# A GLORYS variable over `region` (one day or month, or static), with NaN on land: (; lon, lat, depth, data). Cut out of
++# the domain-wide file (downloaded if missing), unless `region` has files of its own from before (its static file is
++# on disk): then from those, as before, so that regions computed earlier keep their exact cells.
+ function read_glorys(name, dataset, region; date = nothing)
+-    metadata = isnothing(date) ? Metadatum(name; dataset, region, dir = glorys_dir) :
+-                                 Metadatum(name; dataset, date, region, dir = glorys_dir)
+-    path = Downloads.download(metadata)
++    metadatum(file_region) = isnothing(date) ? Metadatum(name; dataset, region = file_region, dir = glorys_dir) :
++                                               Metadatum(name; dataset, date, region = file_region, dir = glorys_dir)
++    own_files = isfile(metadata_path(Metadatum(:depth; dataset = GLORYSStatic(), region, dir = glorys_dir)))
++    path = Downloads.download(metadatum(own_files ? region : glorys_domain_region()))
+     ds   = Dataset(path)
+     var  = ds[GLORYS_dataset_variable_names[name]]
+     lon, lat = Float64.(ds["longitude"][:]), Float64.(ds["latitude"][:])
++    i = own_files ? eachindex(lon) : glorys_index_range(lon, region.longitude)
++    j = own_files ? eachindex(lat) : glorys_index_range(lat, region.latitude)
+     dims = dimnames(var)
+     if "depth" in dims
+         dims[1:3] == ("longitude", "latitude", "depth") || error("unexpected dimensions $dims in $path")
+-        data, depth = Float64.(coalesce.(var[:, :, :, 1], NaN)), Float64.(ds["depth"][:])
++        data, depth = Float64.(coalesce.(var[i, j, :, 1], NaN)), Float64.(ds["depth"][:])
+     else
+         dims[1:2] == ("longitude", "latitude") || error("unexpected dimensions $dims in $path")
+-        data, depth = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, 1] : var[:, :], NaN)), nothing
++        data, depth = Float64.(coalesce.(ndims(var) == 3 ? var[i, j, 1] : var[i, j], NaN)), nothing
+     end
+     close(ds)
+-    return (; lon, lat, depth, data)
++    return (; lon = lon[i], lat = lat[j], depth, data)
+ end
+ 
+ # Interfaces of GLORYS's levels (m below the surface), halfway between the level depths, the top one at the surface
+@@ -101,7 +118,7 @@ function glorys_ocean_diagnostics!(days; settings, set_names)
+     folder  = glorys_folder()
+     dataset = glorys_means() == "monthly" ? GLORYSMonthly() : GLORYSDaily()
+     periods = glorys_periods(days)
+-    region  = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++    region  = glorys_domain_region()
+     grid, levels, depths = glorys_grid(region, first(periods); dataset)
+     within = within_model_domain(grid)
+     sets   = [region_masks(grid; set, within) for set in set_names]
+-- 
+2.43.0
+
