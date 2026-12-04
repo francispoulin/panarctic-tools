@@ -1,0 +1,28 @@
+From e81889381d6ceccb937f34e0c994b1c70e70b122 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 09:11:56 -0500
+Subject: [PATCH] 189: Project.toml: say what the NumericalEarth pin carries
+ (Pkg dropped the comment)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvprztiW47GfoBSX9ay
+---
+ Project.toml | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/Project.toml b/Project.toml
+index 6c2d9a4..9f7d2b1 100644
+--- a/Project.toml
++++ b/Project.toml
+@@ -12,6 +12,8 @@ Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+ TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
+ 
+ [sources]
++# NumericalEarth.jl#938 (net_inflow) on top of #676 (nested_ocean_model), with #995 (GLORYS's values centred on its
++# points) cherry-picked, until they are merged and released. Oceananigans is the 0.118.3 release (#6524, #6538).
+ NumericalEarth = {rev = "fjp/net-inflow-glorys", url = "https://github.com/NumericalEarth/NumericalEarth.jl"}
+ 
+ [compat]
+-- 
+2.43.0
+
