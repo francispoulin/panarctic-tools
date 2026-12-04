@@ -1,0 +1,671 @@
+From 2039ab1a89e5c9acc4bdf9a6976bcaa0ac4c6ba6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 13:11:44 -0500
+Subject: [PATCH] 190: [ocean] closure = "NEMO": NEMO's TKE scheme as an option
+ (CATKE stays the default)
+
+The base scheme of NEMO's zdftke.F90 as a flavour of CATKEVerticalDiffusivity (nemo_tke_vertical_diffusivity.jl,
+proposed upstream in Oceananigans.jl#6619), loaded into Oceananigans at run time; parameter sets "reference"
+(NEMO 3.6-4.x namelist) and "glorys12" (NEMO 3.1's TKE defaults, as GLORYS12) in nemo_tke_presets.jl. Ported from
+the hindcast branch (fjp/test-098). config.toml gets an [ocean] section (closure = "CATKE", unchanged behaviour);
+config_smoke_test_nemo.toml is the smoke test with closure = "NEMO".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvprztiW47GfoBSX9ay
+---
+ README.md                        |   2 +
+ config.toml                      |   4 +
+ config_smoke_test_nemo.toml      |  68 +++++
+ nemo_tke_presets.jl              |  48 ++++
+ nemo_tke_vertical_diffusivity.jl | 434 +++++++++++++++++++++++++++++++
+ panarctic.jl                     |  28 +-
+ 6 files changed, 583 insertions(+), 1 deletion(-)
+ create mode 100644 config_smoke_test_nemo.toml
+ create mode 100644 nemo_tke_presets.jl
+ create mode 100644 nemo_tke_vertical_diffusivity.jl
+
+diff --git a/README.md b/README.md
+index 1b652ee..a03a552 100644
+--- a/README.md
++++ b/README.md
+@@ -39,6 +39,8 @@ The first run is slow: it downloads the data and fills gaps in GLORYS (cached af
+ 
+ The ocean and sea ice are nested in GLORYS with NumericalEarth's `nested_ocean_simulation` and `nested_sea_ice_simulation` ([NumericalEarth.jl#676](https://github.com/NumericalEarth/NumericalEarth.jl/pull/676), not yet released; `Project.toml` pins its branch). They read GLORYS along the open Atlantic and Pacific edges, set the open boundary conditions, and start the run from GLORYS on `start_date`.
+ 
++Vertical mixing is CATKE by default. `[ocean] closure = "NEMO"` uses NEMO's TKE scheme instead, as GLORYS12 runs it (`nemo_parameters = "glorys12"`): [`nemo_tke_vertical_diffusivity.jl`](nemo_tke_vertical_diffusivity.jl), loaded into Oceananigans at run time until [Oceananigans.jl#6619](https://github.com/CliMA/Oceananigans.jl/pull/6619) is merged, with its parameter sets in [`nemo_tke_presets.jl`](nemo_tke_presets.jl). `config_smoke_test_nemo.toml` is the smoke test with it.
++
+ Each run has an experiment name (`experiment` in the config). Its output goes to `output_dir/<experiment>/` (default `output/test/`, relative to where you run), together with copies of the config file that ran it and of its folders (`config.toml`, `paths.toml`, replaced by each run of the experiment): time averages (daily by default) of the 3D ocean (T, S, u, v), the free surface and the sea ice (`arctic_ocean.jld2`, `arctic_sea_ice.jld2`), and checkpoints of the full model state (`arctic_checkpoint*.jld2`). The averaging and checkpoint intervals are set in `[output]` in the config.
+ 
+ To continue a run from its latest checkpoint, set `restart = true` and run again with the same experiment name. The run still ends at `end_date`.
+diff --git a/config.toml b/config.toml
+index 8062b37..0fe540c 100644
+--- a/config.toml
++++ b/config.toml
+@@ -16,6 +16,10 @@ depth      = 5000   # maximum depth (m)
+ bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
+ bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
+ 
++[ocean]
++closure = "CATKE"   # vertical mixing: "CATKE" or "NEMO" (NEMO's TKE scheme, as in GLORYS12; see panarctic.jl for its options)
++# nemo_parameters = "glorys12"   # with closure = "NEMO": "reference" (the default, NEMO 3.6–4.x namelist) or "glorys12"
++
+ [time]
+ start_date = 1993-01-01   # initial condition (GLORYS); the run starts at 00:00 on this date
+ end_date   = 1993-01-06   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
+diff --git a/config_smoke_test_nemo.toml b/config_smoke_test_nemo.toml
+new file mode 100644
+index 0000000..4b713d5
+--- /dev/null
++++ b/config_smoke_test_nemo.toml
+@@ -0,0 +1,68 @@
++# Smoke test of [ocean] closure = "NEMO": config_smoke_test.toml (~100 km grid, four days) with NEMO's TKE scheme and
++# GLORYS12's parameters instead of CATKE; the only change is [ocean] and the experiment name.
++#
++# Run with:  julia +1.13 --project=. panarctic.jl config_smoke_test_nemo.toml
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "smoke_test_nemo"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 100    # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 20     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme instead of CATKE
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++
++[time]
++start_date = 1993-01-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 1993-01-05   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/nemo_tke_presets.jl b/nemo_tke_presets.jl
+new file mode 100644
+index 0000000..5ce8805
+--- /dev/null
++++ b/nemo_tke_presets.jl
+@@ -0,0 +1,48 @@
++# Parameter sets for NEMO's TKE scheme ([ocean] closure = "NEMO", [ocean] nemo_parameters in the config), used by
++# panarctic.jl. Each gives the keyword arguments of NEMOMixingLength and NEMOTKEEquation and the minimum TKE.
++#
++# "reference": NEMO 3.6-4.x's reference namelist (namzdf_tke), the closure's defaults: surface TKE 67.83 u★² with the
++#     stress-dependent surface mixing length (ln_mxl0 = true), minimum length 0.01 m, Riᶜ = 2/9, background
++#     1.2e-4 / 1.2e-5 m²/s.
++# "glorys12": what GLORYS12V1 most likely runs. GLORYS12 is NEMO 3.1 (Copernicus QUID GLO-001-030; Lellouche et al.
++#     2018, 2021) and its TKE module is zdftke2.F90 of September 2008 (which became zdftke.F90 in NEMO 3.2). Its
++#     defaults: rn_ebb = 3.75 (written 0.5 rn_ebb |τ| with τ summed over two u points, so e₀ = 3.75 u★²), ln_mxl0 =
++#     false (surface mixing length fixed at rn_lmin0 = 0.4 m), rn_lmin = 0.1 m in the interior and at the sea floor,
++#     Prandtl number max(0.1, 0.2 / max(0.2, Ri)), rn_emin = 0.7071e-6. Background avm0 = 1e-4, avt0 = 1e-5 m²/s and
++#     convection by enhanced vertical diffusion: Mercator's GLORYS12 product sheet (rn_avevd not published; NEMO's
++#     default 100 m²/s is kept). Mercator does not publish its namelist: these are the code defaults, an assumption.
++#     Not included: the TKE penetration below the mixed layer (nn_etau; "mixing length set to 10 m" in the QUID is
++#     most likely its decay depth, nn_htau = 0), which NEMO multiplies by (1 − ice fraction), and Langmuir cells.
++
++# The closure itself is in nemo_tke_vertical_diffusivity.jl (proposed for Oceananigans in Oceananigans.jl#6619), loaded into
++# Oceananigans unless the installed Oceananigans already has it. It is loaded at the top level of this file so that
++# every later top-level call sees its methods (Julia's world age: a function already running when the methods are
++# defined keeps dispatching to the old ones).
++let TKE = Oceananigans.TurbulenceClosures.TKEBasedVerticalDiffusivities
++    if !isdefined(TKE, :NEMOTKEVerticalDiffusivity)
++        Base.include(TKE, joinpath(@__DIR__, "nemo_tke_vertical_diffusivity.jl"))
++    end
++end
++
++function nemo_tke_preset(name)
++    if name == "reference"
++        return (mixing_length = NamedTuple(), tke_equation = NamedTuple(), minimum_tke = 1e-6)
++    elseif name == "glorys12"
++        return (mixing_length = (Cᴿ = 0.0, ℓᵐⁱⁿ = 0.1, ℓ₀ᵐⁱⁿ = 0.4, Riᶜ = 0.2, Prᵐᵃˣ = 10.0, νᵇ = 1e-4, κᵇ = 1e-5),
++                tke_equation = (Cᴰ = 0.7, Cᵉᵇ = 3.75, e₀ᵐⁱⁿ = 1e-4),
++                minimum_tke = 0.7071e-6)
++    else
++        error("[ocean] nemo_parameters must be \"reference\" or \"glorys12\", not \"$name\"")
++    end
++end
++
++# The closure for a preset; `κᵉᵛᵈ` and `Cᵉᵇ` (nothing: the preset's) override it.
++function nemo_tke_closure(name = "reference"; κᵉᵛᵈ = nothing, Cᵉᵇ = nothing)
++    TKE = Oceananigans.TurbulenceClosures.TKEBasedVerticalDiffusivities
++    preset = nemo_tke_preset(name)
++    mixing_length = isnothing(κᵉᵛᵈ) ? preset.mixing_length : merge(preset.mixing_length, (; κᵉᵛᵈ = Float64(κᵉᵛᵈ)))
++    tke_equation = isnothing(Cᵉᵇ) ? preset.tke_equation : merge(preset.tke_equation, (; Cᵉᵇ = Float64(Cᵉᵇ)))
++    return TKE.NEMOTKEVerticalDiffusivity(; mixing_length = TKE.NEMOMixingLength(; mixing_length...),
++                                          turbulent_kinetic_energy_equation = TKE.NEMOTKEEquation(; tke_equation...),
++                                          minimum_tke = preset.minimum_tke)
++end
+diff --git a/nemo_tke_vertical_diffusivity.jl b/nemo_tke_vertical_diffusivity.jl
+new file mode 100644
+index 0000000..b034d46
+--- /dev/null
++++ b/nemo_tke_vertical_diffusivity.jl
+@@ -0,0 +1,434 @@
++#####
++##### NEMO's TKE vertical mixing as a flavour of CATKEVerticalDiffusivity
++#####
++#
++# The base scheme of NEMO's zdftke.F90 (Gaspar et al. 1990; Blanke and Delecluse 1993; Madec et al., NEMO ocean engine),
++# with the reference namelist (namzdf_tke, namzdf) as defaults:
++#
++#   ∂t e = ∂z(κᵉ ∂z e) + νᵉ S² − κᶜ N² − Cᴰ e^{3/2} / ℓ,       κᵉ = νᵉ,  νᵉ = max(Cᵏ ℓ √e, νᵇ)
++#   κᶜ = max(Pr⁻¹ max(Cᵏ ℓ √e, κᵇ), κᵇ),   Pr⁻¹ = max(1 / Prᵐᵃˣ, Riᶜ / max(Riᶜ, Ri))                (nn_pdl = 1)
++#   ℓ = √(2e) / N on faces, then limited so that it grows by at most the distance between faces away from the sea
++#       floor (ℓᵐⁱⁿ) and the surface (ℓ₀ = max(ℓ₀ᵐⁱⁿ, Cᴿ u★²), the stress-dependent surface length of ln_mxl0;
++#       Cᴿ = 0 and ℓ₀ᵐⁱⁿ = 0.4 m is NEMO 3.1-3.2's default, ln_mxl0 = false)                            (nn_mxl = 2)
++#   e = e₀ = max(e₀ᵐⁱⁿ, Cᵉᵇ u★²) at the surface (rn_ebb: wave breaking, kept under ice as in NEMO), e ≥ minimum_tke
++#   κᶜ = κᵉᵛᵈ where N² < −10⁻¹² (enhanced vertical diffusion, ln_zdfevd; νᵉᵛᵈ for momentum, off by default: nn_evdm = 0)
++#
++# The Langmuir-cell and TKE-penetration terms (ln_lc, nn_etau) are not included: NEMO switches them off under sea ice.
++# As in NEMO 3.x (GLORYS12), the buoyancy term of the TKE equation uses κᶜ including the enhanced vertical diffusion.
++#
++# Oceananigans keeps e at cell centres (NEMO at w points): ℓ is computed on faces from e interpolated to the face, the
++# dissipation length at centres is the average of the two faces, and the surface value e₀ is imposed on the top cell
++# by an implicit relaxation through the half cell above its centre, ∂t e = 2κᵉ (e₀ − e) / Δz², with κᵉ on the face
++# below. Everything else (time stepping, the implicit solve, shear production) is CATKE's.
++#
++# Usage: closure = NEMOTKEVerticalDiffusivity(), or CATKEVerticalDiffusivity(; mixing_length = NEMOMixingLength(),
++# turbulent_kinetic_energy_equation = NEMOTKEEquation(), minimum_tke = 1e-6). Vertically implicit time discretization
++# only; a single closure (not an array of closures).
++
++using Oceananigans.Utils: KernelParameters, worksize
++using Oceananigans.Grids: topology, Flat
++
++"""
++    NEMOMixingLength{FT}
++
++Mixing length and eddy diffusivities of NEMO's TKE scheme (zdftke.F90, `nn_mxl = 2`, `nn_pdl = 1`, `ln_mxl0 = true`),
++with NEMO's reference values as defaults:
++
++- `Cᵏ`: eddy diffusivity coefficient, νᵉ = Cᵏ ℓ √e (`rn_ediff` = 0.1)
++- `Cᴿ`: surface mixing length ℓ₀ = Cᴿ u★², the von Kármán constant times Stacey's 2 × 10⁵ over g (`ln_mxl0`)
++- `ℓᵐⁱⁿ`: smallest mixing length in the interior and at the sea floor, 10⁻⁶ / (rn_ediff √rn_emin) = 0.01 m
++  (NEMO 3.1-3.2: `rn_lmin` = 0.1 m)
++- `ℓ₀ᵐⁱⁿ`: smallest mixing length at the surface (0.01 m; NEMO 3.1-3.2: `rn_lmin0` = 0.4 m, and with
++  `ln_mxl0 = false` the surface length is this value: `Cᴿ = 0`)
++- `Riᶜ`: critical Richardson number of the Prandtl number, 2 / (2 + rn_ediss / rn_ediff) = 2/9
++- `Prᵐᵃˣ`: largest Prandtl number (10)
++- `νᵇ`, `κᵇ`: background viscosity and diffusivity (`rn_avm0` = 1.2 × 10⁻⁴, `rn_avt0` = 1.2 × 10⁻⁵ m² s⁻¹)
++- `κᵉᵛᵈ`: tracer diffusivity where the water column is unstable (`rn_evd` = 100 m² s⁻¹; 0 switches it off)
++- `νᵉᵛᵈ`: viscosity where the water column is unstable (0: off, as `nn_evdm = 0`)
++"""
++Base.@kwdef struct NEMOMixingLength{FT}
++    Cᵏ    :: FT = 0.1
++    Cᴿ    :: FT = 0.4 * 2e5 / 9.80665
++    ℓᵐⁱⁿ  :: FT = 0.01
++    ℓ₀ᵐⁱⁿ :: FT = 0.01
++    Riᶜ   :: FT = 2 / 9
++    Prᵐᵃˣ :: FT = 10.0
++    νᵇ    :: FT = 1.2e-4
++    κᵇ    :: FT = 1.2e-5
++    κᵉᵛᵈ  :: FT = 100.0
++    νᵉᵛᵈ  :: FT = 0.0
++end
++
++"""
++    NEMOTKEEquation{FT}
++
++Turbulent kinetic energy equation of NEMO's TKE scheme, with NEMO's reference values as defaults:
++
++- `Cᴰ`: dissipation coefficient, ϵ = Cᴰ e^{3/2} / ℓ (`rn_ediss` = 0.7)
++- `Cᵉᵇ`: surface TKE e₀ = Cᵉᵇ u★² (`rn_ebb` = 67.83, wave breaking; Gaspar et al.'s value without waves is 3.75)
++- `e₀ᵐⁱⁿ`: smallest surface TKE (`rn_emin0` = 10⁻⁴ m² s⁻²)
++"""
++Base.@kwdef struct NEMOTKEEquation{FT}
++    Cᴰ    :: FT = 0.7
++    Cᵉᵇ   :: FT = 67.83
++    e₀ᵐⁱⁿ :: FT = 1e-4
++end
++
++const NEMOTKEVD = CATKEVerticalDiffusivity{<:Any, <:NEMOMixingLength, <:Any, <:Any, <:NEMOTKEEquation}
++
++for S in (:NEMOMixingLength, :NEMOTKEEquation)
++    @eval @inline convert_eltype(::Type{FT}, s::$S) where FT =
++        $S{FT}(; Dict(p => getproperty(s, p) for p in propertynames(s))...)
++
++    @eval @inline convert_eltype(::Type{FT}, s::$S{FT}) where FT = s
++end
++
++"""
++    NEMOTKEVerticalDiffusivity([time_discretization = VerticallyImplicitTimeDiscretization(),
++                                FT = Oceananigans.defaults.FloatType;]
++                               mixing_length = NEMOMixingLength(),
++                               turbulent_kinetic_energy_equation = NEMOTKEEquation(),
++                               minimum_tke = 1e-6,
++                               kw...)
++
++Return a `CATKEVerticalDiffusivity` that mixes with the base scheme of NEMO's TKE closure (zdftke.F90): mixing
++length √(2e)/N limited by the distance to the boundaries, eddy viscosity 0.1 ℓ √e, a Richardson-number-dependent
++Prandtl number, the surface value 67.83 u★², and enhanced vertical diffusion of tracers where N² < 0.
++`minimum_tke` is NEMO's `rn_emin`. Other keyword arguments go to `CATKEVerticalDiffusivity`.
++"""
++function NEMOTKEVerticalDiffusivity(time_discretization = VerticallyImplicitTimeDiscretization(),
++                                    FT = Oceananigans.defaults.FloatType;
++                                    mixing_length = NEMOMixingLength(),
++                                    turbulent_kinetic_energy_equation = NEMOTKEEquation(),
++                                    minimum_tke = 1e-6,
++                                    kw...)
++
++    return CATKEVerticalDiffusivity(time_discretization, FT; mixing_length, turbulent_kinetic_energy_equation,
++                                    minimum_tke, kw...)
++end
++
++NEMOTKEVerticalDiffusivity(FT::DataType; kw...) =
++    NEMOTKEVerticalDiffusivity(VerticallyImplicitTimeDiscretization(), FT; kw...)
++
++#####
++##### Closure fields: CATKE's, plus the mixing length on faces and the surface TKE
++#####
++
++struct NEMOTKEClosureFields{K, L, M, E, U, KC, LC}
++    κu :: K
++    κc :: K
++    κe :: K
++    Le :: L
++    ℓ  :: M
++    e₀ :: E
++    previous_velocities :: U
++    _tupled_tracer_diffusivities :: KC
++    _tupled_implicit_linear_coefficients :: LC
++end
++
++Adapt.adapt_structure(to, fields::NEMOTKEClosureFields) =
++    NEMOTKEClosureFields(adapt(to, fields.κu),
++                         adapt(to, fields.κc),
++                         adapt(to, fields.κe),
++                         adapt(to, fields.Le),
++                         adapt(to, fields.ℓ),
++                         adapt(to, fields.e₀),
++                         adapt(to, fields.previous_velocities),
++                         adapt(to, fields._tupled_tracer_diffusivities),
++                         adapt(to, fields._tupled_implicit_linear_coefficients))
++
++function BoundaryConditions.fill_halo_regions!(fields::NEMOTKEClosureFields, args...; kw...)
++    κ = (fields.κu, fields.κc, fields.κe)
++    return fill_halo_regions!(κ, args...; kw...)
++end
++
++Base.@constprop :aggressive function TurbulenceClosures.build_closure_fields(grid, clock, tracer_names, bcs,
++                                                                              closure::NEMOTKEVD)
++
++    default_diffusivity_bcs = (κu = FieldBoundaryConditions(grid, (Center(), Center(), Face())),
++                               κc = FieldBoundaryConditions(grid, (Center(), Center(), Face())),
++                               κe = FieldBoundaryConditions(grid, (Center(), Center(), Face())))
++
++    bcs = merge(default_diffusivity_bcs, bcs)
++
++    κu = ZFaceField(grid, boundary_conditions=bcs.κu)
++    κc = ZFaceField(grid, boundary_conditions=bcs.κc)
++    κe = ZFaceField(grid, boundary_conditions=bcs.κe)
++    Le = CenterField(grid)
++    ℓ  = ZFaceField(grid)
++    e₀ = Field{Center, Center, Nothing}(grid)
++
++    u⁻ = XFaceField(grid)
++    v⁻ = YFaceField(grid)
++    previous_velocities = (; u=u⁻, v=v⁻)
++
++    _tupled_tracer_diffusivities = named_tuple(tracer_names) do name
++        Base.@constprop :aggressive
++        name === :e ? κe : κc
++    end
++
++    _tupled_implicit_linear_coefficients = named_tuple(tracer_names) do name
++        Base.@constprop :aggressive
++        name === :e ? Le : ZeroField()
++    end
++
++    return NEMOTKEClosureFields(κu, κc, κe, Le, ℓ, e₀, previous_velocities,
++                                _tupled_tracer_diffusivities,
++                                _tupled_implicit_linear_coefficients)
++end
++
++function TimeSteppers.reset!(closure_fields, ::NEMOTKEVD)
++    fields = (closure_fields.κu, closure_fields.κc, closure_fields.κe, closure_fields.ℓ, closure_fields.e₀,
++              closure_fields.previous_velocities...)
++
++    for field in fields
++        fill!(field, 0)
++    end
++
++    return nothing
++end
++
++Oceananigans.prognostic_state(cf::NEMOTKEClosureFields) =
++    (previous_velocities = prognostic_state(cf.previous_velocities),
++     κu = prognostic_state(cf.κu),
++     κc = prognostic_state(cf.κc),
++     κe = prognostic_state(cf.κe))
++
++function Oceananigans.restore_prognostic_state!(restored::NEMOTKEClosureFields, from)
++    restore_prognostic_state!(restored.previous_velocities, from.previous_velocities)
++    restore_prognostic_state!(restored.κu, from.κu)
++    restore_prognostic_state!(restored.κc, from.κc)
++    restore_prognostic_state!(restored.κe, from.κe)
++    return restored
++end
++
++Oceananigans.restore_prognostic_state!(::NEMOTKEClosureFields, ::Nothing) = nothing
++
++#####
++##### Mixing length (nn_mxl = 2) and surface TKE, one column at a time
++#####
++
++# The column kernels cover the same horizontal range as the diffusivity kernel
++nemo_column_kernel_parameters(::Symbol, grid) = :xy
++nemo_column_kernel_parameters(::KernelParameters{S, O}, grid) where {S, O} = KernelParameters(S[1:2], O[1:2])
++
++# On an immersed grid with an active-cells map, the diffusivity kernel gets the map itself (a list of (i, j, k) for
++# the active cells of horizontally_extended_interior_kernel_parameters: interior plus one cell around it). The column
++# kernels then cover that whole horizontal range, i = 0:Nx+1 and j = 0:Ny+1 (1:N in a Flat direction); fully
++# immersed columns are computed too (ℓ = ℓᵐⁱⁿ there) and never read.
++function nemo_column_kernel_parameters(::AbstractArray, grid)
++    Wx, Wy, _ = worksize(grid)
++    Tx, Ty, _ = topology(grid)
++    ii = ifelse(Tx == Flat, 1:Wx, 0:Wx+1)
++    jj = ifelse(Ty == Flat, 1:Wy, 0:Wy+1)
++    return KernelParameters(ii, jj)
++end
++
++function TurbulenceClosures.compute_closure_fields!(closure_fields, closure::NEMOTKEVD, model; parameters = :xyz)
++    arch = model.architecture
++    grid = model.grid
++    velocities = model.velocities
++    tracers = buoyancy_tracers(model)
++    buoyancy = buoyancy_force(model)
++    top_velocity_bcs = (u = velocities.u.boundary_conditions.top,
++                        v = velocities.v.boundary_conditions.top)
++
++    launch!(arch, grid, nemo_column_kernel_parameters(parameters, grid),
++            compute_nemo_mixing_length!,
++            closure_fields.ℓ, closure_fields.e₀, grid, closure,
++            tracers, buoyancy, top_velocity_bcs, model.clock, fields(model))
++
++    launch!(arch, grid, parameters,
++            compute_CATKE_closure_fields!,
++            closure_fields, grid, closure, velocities, tracers, buoyancy)
++
++    return nothing
++end
++
++# √(2e)/N on face k; ℓᵐⁱⁿ on boundary faces and below an immersed sea floor
++@inline function nemo_stratification_length(i, j, k, grid, ℓᵐⁱⁿ, eᵐⁱⁿ, tracers, buoyancy)
++    FT = eltype(grid)
++    N² = ∂z_b(i, j, k, grid, buoyancy, tracers)
++    N²⁺ = max(N², convert(FT, 1e-20))
++    eᶠ = ℑzᵃᵃᶠ(i, j, k, grid, tracers.e)
++    e⁺ = max(eᵐⁱⁿ, eᶠ)
++    ℓᴺ = max(ℓᵐⁱⁿ, sqrt(2 * e⁺ / N²⁺))
++    boundary = peripheral_node(i, j, k, grid, c, c, f) | inactive_node(i, j, k, grid, c, c, f)
++    return ifelse(boundary, ℓᵐⁱⁿ, ℓᴺ)
++end
++
++@kernel function compute_nemo_mixing_length!(ℓ, e₀, grid, closure, tracers, buoyancy, top_velocity_bcs, clock, model_fields)
++    i, j = @index(Global, NTuple)
++
++    closure_ij = getclosure(i, j, closure)
++    ℓᵐⁱⁿ = closure_ij.mixing_length.ℓᵐⁱⁿ
++    Cᴿ = closure_ij.mixing_length.Cᴿ
++    ℓ₀ᵐⁱⁿ = closure_ij.mixing_length.ℓ₀ᵐⁱⁿ
++    Cᵉᵇ = closure_ij.turbulent_kinetic_energy_equation.Cᵉᵇ
++    e₀ᵐⁱⁿ = closure_ij.turbulent_kinetic_energy_equation.e₀ᵐⁱⁿ
++    eᵐⁱⁿ = closure_ij.minimum_tke
++    Nz = size(grid, 3)
++
++    u★ = friction_velocity(i, j, grid, clock, model_fields, top_velocity_bcs)
++    @inbounds e₀[i, j, 1] = max(e₀ᵐⁱⁿ, Cᵉᵇ * u★^2)
++
++    # Up from the sea floor, where ℓ = ℓᵐⁱⁿ: ℓ grows by at most the distance between faces...
++    @inbounds ℓ[i, j, 1] = ℓᵐⁱⁿ
++    for k in 2:Nz
++        ℓᴺ = nemo_stratification_length(i, j, k, grid, ℓᵐⁱⁿ, eᵐⁱⁿ, tracers, buoyancy)
++        @inbounds ℓ[i, j, k] = min(ℓᴺ, ℓ[i, j, k-1] + Δzᶜᶜᶜ(i, j, k-1, grid))
++    end
++
++    # ... and down from the surface, where ℓ = ℓ₀
++    @inbounds ℓ[i, j, Nz+1] = max(ℓ₀ᵐⁱⁿ, Cᴿ * u★^2)
++    for k in Nz:-1:2
++        @inbounds ℓ[i, j, k] = min(ℓ[i, j, k], ℓ[i, j, k+1] + Δzᶜᶜᶜ(i, j, k, grid))
++    end
++end
++
++#####
++##### Diffusivities on faces
++#####
++
++@inline function nemo_eddy_diffusivityᶜᶜᶠ(i, j, k, grid, closure, tracers, closure_fields)
++    w★ = ℑzᵃᵃᶠ(i, j, k, grid, turbulent_velocityᶜᶜᶜ, closure, tracers.e)
++    ℓ = @inbounds closure_fields.ℓ[i, j, k]
++    return closure.mixing_length.Cᵏ * ℓ * w★
++end
++
++@inline nemo_unstable(i, j, k, grid, buoyancy, tracers) =
++    ∂z_b(i, j, k, grid, buoyancy, tracers) < - convert(eltype(grid), 1e-12)
++
++@inline function κuᶜᶜᶠ(i, j, k, grid, closure::NEMOTKEVD, velocities, tracers, buoyancy, closure_fields)
++    mixing_length = closure.mixing_length
++    K = nemo_eddy_diffusivityᶜᶜᶠ(i, j, k, grid, closure, tracers, closure_fields)
++    κu = max(K, mixing_length.νᵇ)
++    unstable = nemo_unstable(i, j, k, grid, buoyancy, tracers)
++    κu = ifelse(unstable, max(κu, mixing_length.νᵉᵛᵈ), κu)
++    κu★ = min(κu, closure.maximum_viscosity)
++    FT = eltype(grid)
++    return FT(κu★)
++end
++
++@inline function κcᶜᶜᶠ(i, j, k, grid, closure::NEMOTKEVD, velocities, tracers, buoyancy, closure_fields)
++    mixing_length = closure.mixing_length
++    K = nemo_eddy_diffusivityᶜᶜᶠ(i, j, k, grid, closure, tracers, closure_fields)
++    κᵇ = mixing_length.κᵇ
++    Riᶜ = mixing_length.Riᶜ
++    Ri = Riᶜᶜᶠ(i, j, k, grid, velocities, tracers, buoyancy)
++    Pr⁻¹ = max(1 / mixing_length.Prᵐᵃˣ, Riᶜ / max(Riᶜ, Ri))
++    κc = max(Pr⁻¹ * max(K, κᵇ), κᵇ)
++    unstable = nemo_unstable(i, j, k, grid, buoyancy, tracers)
++    κc = ifelse(unstable, mixing_length.κᵉᵛᵈ, κc)
++    κc★ = min(κc, closure.maximum_tracer_diffusivity)
++    FT = eltype(grid)
++    return FT(κc★)
++end
++
++@inline function κeᶜᶜᶠ(i, j, k, grid, closure::NEMOTKEVD, velocities, tracers, buoyancy, closure_fields)
++    K = nemo_eddy_diffusivityᶜᶜᶠ(i, j, k, grid, closure, tracers, closure_fields)
++    κe = max(K, closure.mixing_length.νᵇ)
++    κe★ = min(κe, closure.maximum_tke_diffusivity)
++    FT = eltype(grid)
++    return FT(κe★)
++end
++
++#####
++##### TKE equation
++#####
++
++@inline function dissipation_rate(i, j, k, grid, closure::NEMOTKEVD, velocities, tracers, buoyancy, closure_fields)
++    Cᴰ = closure.turbulent_kinetic_energy_equation.Cᴰ
++    ℓ = ℑzᵃᵃᶜ(i, j, k, grid, closure_fields.ℓ)
++    eᵢ = @inbounds tracers.e[i, j, k]
++    ω_numerical = 1 / closure.negative_tke_damping_time_scale
++    ω_physical = Cᴰ * sqrt(abs(eᵢ)) / ℓ
++    return ifelse(eᵢ < 0, ω_numerical, ω_physical)
++end
++
++# The surface value e₀ enters as a relaxation of the top cell, implicit in e: ∂t e = τ⁻¹ (e₀ − e), τ⁻¹ = 2κᵉ / Δz²
++@inline function fast_tke_tendency(i, j, k, grid, Le, closure::NEMOTKEVD,
++                                   next_velocities, previous_velocities,
++                                   tracers, buoyancy, closure_fields)
++
++    e = tracers.e
++    wb = explicit_buoyancy_flux(i, j, k, grid, closure, next_velocities, tracers, buoyancy, closure_fields)
++    wb⁻ = min(zero(grid), wb)
++    wb⁺ = max(zero(grid), wb)
++
++    eⁱʲᵏ = @inbounds e[i, j, k]
++    eᵐⁱⁿ = closure.minimum_tke
++    wb⁻_e = wb⁻ / eⁱʲᵏ * (eⁱʲᵏ > eᵐⁱⁿ)
++
++    at_top = k == size(grid, 3)
++    κe = @inbounds closure_fields.κe[i, j, k]
++    Δz = Δzᶜᶜᶜ(i, j, k, grid)
++    τ⁻¹ = 2 * κe / Δz^2 * at_top
++    e₀ = @inbounds closure_fields.e₀[i, j, 1]
++
++    ω = dissipation_rate(i, j, k, grid, closure, next_velocities, tracers, buoyancy, closure_fields)
++    active = !inactive_cell(i, j, k, grid)
++    @inbounds Le[i, j, k] = (wb⁻_e - ω - τ⁻¹) * active
++
++    u⁺ = next_velocities.u
++    v⁺ = next_velocities.v
++    uⁿ = previous_velocities.u
++    vⁿ = previous_velocities.v
++    P = shear_production(i, j, k, grid, closure_fields.κu, uⁿ, u⁺, vⁿ, v⁺)
++
++    return P + wb⁺ + τ⁻¹ * e₀
++end
++
++@inline _top_tke_flux(i, j, grid, clock, fields, tke::NEMOTKEEquation, closure, buoyancy,
++                      top_tracer_bcs, top_velocity_bcs) = zero(grid)
++
++@kernel function _clip_nemo_tke!(e, grid, eᵐⁱⁿ)
++    i, j, k = @index(Global, NTuple)
++    active = !inactive_cell(i, j, k, grid)
++    @inbounds e[i, j, k] = ifelse(active, max(e[i, j, k], eᵐⁱⁿ), e[i, j, k])
++end
++
++function TurbulenceClosures.step_closure_prognostics!(closure_fields, closure::NEMOTKEVD, model, Δt)
++    time_step_catke_equation!(model, model.timestepper, Δt)
++
++    # TKE floor (rn_emin)
++    launch!(model.architecture, model.grid, :xyz, _clip_nemo_tke!, model.tracers.e, model.grid, closure.minimum_tke)
++
++    u, v, w = model.velocities
++    u⁻, v⁻ = closure_fields.previous_velocities
++    parent(u⁻) .= parent(u)
++    parent(v⁻) .= parent(v)
++
++    return nothing
++end
++
++#####
++##### Show
++#####
++
++function Base.summary(closure::NEMOTKEVD)
++    TD = nameof(typeof(TimeSteppers.time_discretization(closure)))
++    return string("CATKEVerticalDiffusivity{$TD} with NEMO's TKE scheme")
++end
++
++function Base.show(io::IO, closure::NEMOTKEVD)
++    ℓ = closure.mixing_length
++    tke = closure.turbulent_kinetic_energy_equation
++    print(io, summary(closure), '\n',
++              "├── minimum_tke: ", prettysummary(closure.minimum_tke), '\n',
++              "├── mixing_length: NEMOMixingLength", '\n',
++              "│   ├── Cᵏ:    ", prettysummary(ℓ.Cᵏ), '\n',
++              "│   ├── Cᴿ:    ", prettysummary(ℓ.Cᴿ), '\n',
++              "│   ├── ℓᵐⁱⁿ:  ", prettysummary(ℓ.ℓᵐⁱⁿ), '\n',
++              "│   ├── ℓ₀ᵐⁱⁿ: ", prettysummary(ℓ.ℓ₀ᵐⁱⁿ), '\n',
++              "│   ├── Riᶜ:   ", prettysummary(ℓ.Riᶜ), '\n',
++              "│   ├── Prᵐᵃˣ: ", prettysummary(ℓ.Prᵐᵃˣ), '\n',
++              "│   ├── νᵇ:    ", prettysummary(ℓ.νᵇ), '\n',
++              "│   ├── κᵇ:    ", prettysummary(ℓ.κᵇ), '\n',
++              "│   ├── κᵉᵛᵈ:  ", prettysummary(ℓ.κᵉᵛᵈ), '\n',
++              "│   └── νᵉᵛᵈ:  ", prettysummary(ℓ.νᵉᵛᵈ), '\n',
++              "└── turbulent_kinetic_energy_equation: NEMOTKEEquation", '\n',
++              "    ├── Cᴰ:    ", prettysummary(tke.Cᴰ), '\n',
++              "    ├── Cᵉᵇ:   ", prettysummary(tke.Cᵉᵇ), '\n',
++              "    └── e₀ᵐⁱⁿ: ", prettysummary(tke.e₀ᵐⁱⁿ))
++end
+diff --git a/panarctic.jl b/panarctic.jl
+index fe25a5b..5d25360 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -40,6 +40,32 @@ using NumericalEarth.EarthSystemModels: reference_density, heat_capacity
+ # The child grid is a copy of `grid` with Open sides and the blended bathymetry: use child.grid below.
+ 
+ bc = config["boundaries"]
++
++# Vertical mixing ([ocean] closure): "CATKE" (the default) or "NEMO", the base scheme of NEMO's TKE closure (zdftke.F90;
++# no Langmuir or TKE-penetration terms, which NEMO switches off under sea ice), as GLORYS12 runs it. The closure is in
++# nemo_tke_vertical_diffusivity.jl, its parameter sets in nemo_tke_presets.jl. With "NEMO":
++#   nemo_parameters = "reference"       "reference" (NEMO 3.6–4.x reference namelist) or "glorys12" (the defaults of the
++#                                       NEMO 3.1 TKE code GLORYS12 runs: surface TKE 3.75 u★², surface mixing length
++#                                       0.4 m, background viscosity and diffusivity 1e-4 and 1e-5 m²/s)
++#   nemo_surface_tke                    surface TKE = this × u★² (rn_ebb; default: the preset's, 67.83 or 3.75)
++#   nemo_convective_diffusivity = 100   tracer diffusivity (m²/s) where N² < 0 (rn_evd; 0 = off)
++ocean_settings = get(config, "ocean", Dict{String, Any}())
++closure_name = get(ocean_settings, "closure", "CATKE")
++closure_name in ("CATKE", "NEMO") || error("[ocean] closure must be \"CATKE\" or \"NEMO\", not \"$closure_name\"")
++closure_name == "NEMO" && include("nemo_tke_presets.jl")   # on its own line: loads the closure into Oceananigans first
++closure = if closure_name == "CATKE"
++    CATKEVerticalDiffusivity()
++else
++    nemo_parameters = get(ocean_settings, "nemo_parameters", "reference")
++    nemo_preset_surface_tke = get(nemo_tke_preset(nemo_parameters).tke_equation, :Cᵉᵇ, 67.83)   # also checks the name
++    nemo_surface_tke = Float64(get(ocean_settings, "nemo_surface_tke", nemo_preset_surface_tke))
++    nemo_convective_diffusivity = Float64(get(ocean_settings, "nemo_convective_diffusivity", 100.0))
++    @info "Vertical mixing: NEMO's TKE scheme, $nemo_parameters parameters (surface TKE $nemo_surface_tke u★², " *
++          "convective diffusivity $nemo_convective_diffusivity m²/s)"
++    nemo_tke_closure(nemo_parameters; κᵉᵛᵈ = nemo_convective_diffusivity, Cᵉᵇ = nemo_surface_tke)
++end
++closure_name == "CATKE" && @info "Vertical mixing: CATKE"
++
+ Δt = config["time"]["dt_minutes"] * minutes
+ time_discretization = AdaptiveVerticallyImplicitDiscretization(cfl=0.5)
+ net_inflow = net_inflow_setting(bc)
+@@ -61,7 +87,7 @@ ocean = nested_ocean_simulation(grid, dataset;
+                                 free_surface = SplitExplicitFreeSurface(grid; cfl = 0.7, fixed_Δt = Δt),
+                                 momentum_advection = WENOVectorInvariant(; order=5, time_discretization),
+                                 tracer_advection = WENO(; order=7, time_discretization, minimum_buffer_upwind_order=1),
+-                                closure = CATKEVerticalDiffusivity())
++                                closure)
+ 
+ child = ocean.model.child   # the regional ocean model; ocean.model also holds the GLORYS parent
+ 
+-- 
+2.43.0
+
