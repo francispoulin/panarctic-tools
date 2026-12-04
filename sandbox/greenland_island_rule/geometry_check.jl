@@ -17,11 +17,13 @@
 #     @eval module IslandRuleGeometry1; include("../panarctic-tools/sandbox/greenland_island_rule/geometry_check.jl"); end
 #
 # Uses the config's [grid] (spacing_km, model_levels, model_depth). Output in <output_dir>/island_rule/geometry/:
-# geometry_<spacing>km.png and geometry_<spacing>km.md. Untested.
+# geometry_<spacing>km.png, geometry_<spacing>km.md, and geometry_<spacing>km_fig1.png (patch 179: the wedge of their
+# Fig. 1, 120°W–0°, 72–88°N, turned 20° so that 60°W points down as in theirs, for a side-by-side comparison). Untested.
 
 using Oceananigans
 using Oceananigans.Units
 using Oceananigans.Operators: Δyᶠᶜᶜ, Δxᶜᶠᶜ
+using Oceananigans.Grids: λnode, φnode
 using NumericalEarth
 using NumericalEarth.DataWrangling: GEBCO2026
 using CairoMakie, Printf, TOML
@@ -233,4 +235,77 @@ limits!(geo_ax3, minimum(p[1] for p in geo_caa), maximum(p[1] for p in geo_caa),
                  minimum(p[2] for p in geo_caa), maximum(p[2] for p in geo_caa))
 
 save(joinpath(geo_output_dir, geo_name * ".png"), geo_fig)
+
+#####
+##### Their Fig. 1 on its own: the wedge 120°W–0°, 72–88°N, turned so that 60°W points down as in theirs
+#####
+#
+# Our projection has its central meridian at 40°W; theirs is vertical at about 60°W, a turn of 20° counterclockwise.
+# Land and contours are turned by Makie (rotate!), lines and labels by geo_rotate; the limits come from the turned wedge.
+
+geo_turn = deg2rad(20)
+geo_rotate(p) = Point2f(p[1] * cos(geo_turn) - p[2] * sin(geo_turn), p[1] * sin(geo_turn) + p[2] * cos(geo_turn))
+geo_ccc = (Center(), Center(), Center())
+geo_λ = [mod(λnode(i, j, 1, geo_grid, geo_ccc...) + 180, 360) - 180 for i in 1:geo_Nx, j in 1:geo_Ny]
+geo_φ = [φnode(i, j, 1, geo_grid, geo_ccc...) for i in 1:geo_Nx, j in 1:geo_Ny]
+geo_in_wedge = (-120 .≤ geo_λ .≤ 0) .& (72 .≤ geo_φ .≤ 88)
+# One cell further than the wedge, so that the contours reach its edge
+geo_near_wedge = (-125 .≤ geo_λ .≤ 5) .& (70 .≤ geo_φ .≤ 89)
+
+geo_fig1 = Figure(size = (1300, 900))
+geo_ax = Axis(geo_fig1[1, 1]; aspect = DataAspect(),
+              title = @sprintf("Our %g km sea floor as in Joyce & Proshutinsky (2007) Fig. 1: 100 m contours to 500 m, then every 1000 m", geo_spacing_km))
+hidedecorations!(geo_ax)
+hidespines!(geo_ax)
+
+# Land and contours drawn on the projected grid, then turned by Makie (rotate! about the pole at the origin)
+geo_land_wedge = ifelse.(geo_in_wedge .& .!geo_wet, 1.0, NaN)
+geo_D_wedge = ifelse.(geo_near_wedge, geo_D, NaN)   # one cell beyond the wedge, so the contours reach its edge
+geo_turned = [heatmap!(geo_ax, geo_xc, geo_yc, geo_land_wedge; colormap = [:grey70, :grey70], colorrange = (0, 1),
+                       nan_color = :transparent),
+              contour!(geo_ax, geo_xc, geo_yc, geo_D_wedge; levels = 100:100:500, color = :steelblue, linewidth = 0.7),
+              contour!(geo_ax, geo_xc, geo_yc, geo_D_wedge; levels = 1000:1000:5000, color = :black, linewidth = 1.4)]
+for geo_plot in geo_turned
+    rotate!(geo_plot, Vec3f(0, 0, 1), geo_turn)
+end
+
+# The wedge's edges, parallels and meridians as in theirs
+geo_edge = vcat([geo_project(-120.0, φ) for φ in 72:0.5:88], [geo_project(λ, 88.0) for λ in -120:1:0],
+                [geo_project(0.0, φ) for φ in 88:-0.5:72], [geo_project(λ, 72.0) for λ in 0:-1:-120])
+lines!(geo_ax, geo_rotate.(geo_edge); color = :black, linewidth = 3)
+geo_frame = geo_rotate.(geo_edge)
+limits!(geo_ax, minimum(p[1] for p in geo_frame) - 150, maximum(p[1] for p in geo_frame) + 150,
+                minimum(p[2] for p in geo_frame) - 150, maximum(p[2] for p in geo_frame) + 100)
+for φ in (75, 80, 85)
+    lines!(geo_ax, geo_rotate.([geo_project(λ, φ) for λ in -120:1:0]); color = (:black, 0.3), linewidth = 0.5)
+    text!(geo_ax, geo_rotate(geo_project(-123.0, φ)); text = "$(φ)°N", fontsize = 13, align = (:center, :center))
+end
+for λ in -120:20:0
+    lines!(geo_ax, geo_rotate.([geo_project(λ, φ) for φ in 72:0.5:88]); color = (:black, 0.3), linewidth = 0.5)
+    text!(geo_ax, geo_rotate(geo_project(λ, 70.8)); text = λ == 0 ? "0°" : "$(-λ)°W", fontsize = 13, align = (:center, :center))
+end
+
+# Sections inside the wedge (red open faces, black on land), and their labels
+for (name, (sᵘ, sᵛ)) in geo_faces
+    segments_open, segments_closed = Point2f[], Point2f[]
+    for (i, j) in Tuple.(findall(!=(0), sᵘ))
+        x = (geo_x₁ + (i - 1) * geo_Δx) / 1e3
+        append!(geo_open_u(i, j) ? segments_open : segments_closed,
+                geo_rotate.([Point2f(x, geo_yc[j] - geo_Δy / 2e3), Point2f(x, geo_yc[j] + geo_Δy / 2e3)]))
+    end
+    for (i, j) in Tuple.(findall(!=(0), sᵛ))
+        y = (geo_y₁ + (j - 1) * geo_Δy) / 1e3
+        append!(geo_open_v(i, j) ? segments_open : segments_closed,
+                geo_rotate.([Point2f(geo_xc[i] - geo_Δx / 2e3, y), Point2f(geo_xc[i] + geo_Δx / 2e3, y)]))
+    end
+    isempty(segments_closed) || linesegments!(geo_ax, segments_closed; color = :black, linewidth = 1.5)
+    isempty(segments_open) || linesegments!(geo_ax, segments_open; color = :red, linewidth = 3)
+end
+for (label, λ, φ, label_size) in (("Greenland", -40, 77, 26), ("Ellesmere Island", -80, 80.5, 14), ("Nares Strait", -66, 80.0, 13),
+                            ("Fram Strait", -5, 80.5, 14), ("M'Clure Strait", -118, 75.2, 13), ("Barrow Strait", -97, 74.5, 13),
+                            ("Lancaster Sound", -82, 74.0, 13), ("Baffin Bay", -66, 73.0, 14))
+    text!(geo_ax, geo_rotate(geo_project(λ, φ)); text = label, fontsize = label_size, align = (:center, :center), font = :bold)
+end
+
+save(joinpath(geo_output_dir, geo_name * "_fig1.png"), geo_fig1)
 @info "Geometry report and figure in $geo_output_dir: $geo_name.md, $geo_name.png"
