@@ -1,0 +1,33 @@
+# Greenland island-rule resolution scan (patch 181): our own numerics, as the PanArctic model, at 5 km.
+# The four res_* configs differ only in spacing_km. A spacing without a cached GEBCO regridding (15 km nz50 is cached)
+# regrids once on the first run: ~55 GB of memory, then cached for later runs.
+
+architecture = "GPU"
+experiment   = "res_5km"
+
+[grid]
+spacing_km   = 5
+model_levels = 50     # the GEBCO cache key: the PanArctic grid with 50 levels to 5000 m at this spacing
+model_depth  = 5000
+
+[barotropic]
+sea_floor  = "flat"   # flat 200 m everywhere: only the coastline (channel widths) changes with resolution
+flat_depth = 200
+
+[friction]
+viscosity   = 0.0          # no explicit viscosity, as the model
+walls       = "freeslip"   # as the model
+bottom_drag = 0.003        # NumericalEarth's default, as the model's runs so far
+
+[numerics]
+momentum_advection = "weno5"   # WENOVectorInvariant(order = 5), as the model
+coriolis           = "sphere"
+dt_minutes         = 10
+
+[forcing]
+bering_inflow_Sv = 1.0
+
+[time]
+days             = 180
+diagnostic_hours = 6
+window_days      = 30
