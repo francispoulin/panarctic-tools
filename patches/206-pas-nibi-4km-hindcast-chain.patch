@@ -1,0 +1,1270 @@
+From bf52e879746d361358704abb904b38b1115af787 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 14:00:14 -0500
+Subject: [PATCH] 206: 4 km nz50 two-year hindcast on Nibi (spin-up of the
+ 4/2/1 km study), 13 chained 60-day legs, old checkpoints removed (not for
+ main)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg01…13.toml: 202's physics at spacing_km = 4, 60-day legs ending
+on checkpoints (~16 h each expected at ~3.7 model days/h; last leg 10 days), one experiment; 5-day means
+(average_hours = 120) to save disk, daily means in legs 1, 7 and 8 (Sep–Oct 2004, 27 Aug – 25 Dec 2005) for the EKE
+analyses. slurm/clean_checkpoints.sh <run folder> [iterations]: removes all checkpoints but the latest two and those
+listed (also for the 5 km run). slurm/run_leg_clean_nibi.sbatch: one leg, then the clean-up if it ended without error.
+slurm/submit_hindcast_4km_nibi.sh [first leg]: the chain (afterok), leg 1 with 200 GB for the GEBCO regridding,
+keeping iteration 43200 (2005-06-28) for the 2 and 1 km runs. New files only. Untested.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ ...004_2006_nemo_core_prc_4km_nz50_leg01.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg02.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg03.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg04.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg05.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg06.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg07.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg08.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg09.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg10.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg11.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg12.toml | 80 +++++++++++++++++++
+ ...004_2006_nemo_core_prc_4km_nz50_leg13.toml | 80 +++++++++++++++++++
+ slurm/clean_checkpoints.sh                    | 23 ++++++
+ slurm/run_leg_clean_nibi.sbatch               | 31 +++++++
+ slurm/submit_hindcast_4km_nibi.sh             | 23 ++++++
+ 16 files changed, 1117 insertions(+)
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg01.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg02.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg03.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg04.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg05.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg06.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg07.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg08.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg09.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg10.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg11.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg12.toml
+ create mode 100644 config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg13.toml
+ create mode 100644 slurm/clean_checkpoints.sh
+ create mode 100644 slurm/run_leg_clean_nibi.sbatch
+ create mode 100644 slurm/submit_hindcast_4km_nibi.sh
+
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg01.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg01.toml
+new file mode 100644
+index 0000000..631975f
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg01.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 1 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 1 runs 2004-09-01 → 2004-10-31, starting from GLORYS.
++# Output: daily means (average_hours = 24); daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2004-10-31   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 24       # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg02.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg02.toml
+new file mode 100644
+index 0000000..aeae112
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg02.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 2 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 2 runs 2004-10-31 → 2004-12-30, continuing from the latest checkpoint (restart = true).
++# Output: 5-day means (average_hours = 120) to save disk; daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2004-12-30   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 120      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg03.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg03.toml
+new file mode 100644
+index 0000000..8d5441d
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg03.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 3 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 3 runs 2004-12-30 → 2005-02-28, continuing from the latest checkpoint (restart = true).
++# Output: 5-day means (average_hours = 120) to save disk; daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-02-28   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 120      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg04.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg04.toml
+new file mode 100644
+index 0000000..969e7be
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg04.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 4 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 4 runs 2005-02-28 → 2005-04-29, continuing from the latest checkpoint (restart = true).
++# Output: 5-day means (average_hours = 120) to save disk; daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-04-29   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 120      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg05.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg05.toml
+new file mode 100644
+index 0000000..abf318d
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg05.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 5 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 5 runs 2005-04-29 → 2005-06-28, continuing from the latest checkpoint (restart = true).
++# Output: 5-day means (average_hours = 120) to save disk; daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-06-28   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 120      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg06.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg06.toml
+new file mode 100644
+index 0000000..0d674d3
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg06.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 6 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 6 runs 2005-06-28 → 2005-08-27, continuing from the latest checkpoint (restart = true).
++# Output: 5-day means (average_hours = 120) to save disk; daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-08-27   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 120      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg07.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg07.toml
+new file mode 100644
+index 0000000..3e1a6f6
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg07.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 7 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 7 runs 2005-08-27 → 2005-10-26, continuing from the latest checkpoint (restart = true).
++# Output: daily means (average_hours = 24); daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-10-26   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 24       # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg08.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg08.toml
+new file mode 100644
+index 0000000..f51d99e
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg08.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 8 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 8 runs 2005-10-26 → 2005-12-25, continuing from the latest checkpoint (restart = true).
++# Output: daily means (average_hours = 24); daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-12-25   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 24       # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg09.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg09.toml
+new file mode 100644
+index 0000000..2a8fccd
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg09.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 9 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 9 runs 2005-12-25 → 2006-02-23, continuing from the latest checkpoint (restart = true).
++# Output: 5-day means (average_hours = 120) to save disk; daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2006-02-23   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 120      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg10.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg10.toml
+new file mode 100644
+index 0000000..e5d79c5
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg10.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 10 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 10 runs 2006-02-23 → 2006-04-24, continuing from the latest checkpoint (restart = true).
++# Output: 5-day means (average_hours = 120) to save disk; daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2006-04-24   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 120      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg11.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg11.toml
+new file mode 100644
+index 0000000..f48fb8d
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg11.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 11 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 11 runs 2006-04-24 → 2006-06-23, continuing from the latest checkpoint (restart = true).
++# Output: 5-day means (average_hours = 120) to save disk; daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2006-06-23   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 120      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg12.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg12.toml
+new file mode 100644
+index 0000000..6595790
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg12.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 12 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 12 runs 2006-06-23 → 2006-08-22, continuing from the latest checkpoint (restart = true).
++# Output: 5-day means (average_hours = 120) to save disk; daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2006-08-22   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 120      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg13.toml b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg13.toml
+new file mode 100644
+index 0000000..2ba9718
+--- /dev/null
++++ b/config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg13.toml
+@@ -0,0 +1,80 @@
++# Two-year CORE hindcast at 4 km, nz50, on Nibi (H100 80 GB), leg 13 of 13 (Dec 2026): 196's physics at spacing_km = 4,
++# Nz = 50, the spin-up of the 4 / 2 / 1 km study (the 2 and 1 km runs start from its checkpoint of 2005-06-28, iteration
++# 43200). 60-day legs (the last 10 days) so that each fits in one 24 h Slurm job (~3.7 model days/h expected: ~16 h)
++# and ends on a checkpoint (checkpoint_days = 30): leg 13 runs 2006-08-22 → 2006-09-01, continuing from the latest checkpoint (restart = true).
++# Output: 5-day means (average_hours = 120) to save disk; daily in legs 1, 7, 8 (Sep–Oct 2004 and
++# 27 Aug – 25 Dec 2005, for the EKE analyses). All legs share the experiment name, so output appends: analyse a period
++# with the config of a leg that covers it (its average_hours dates the averages). Submit with slurm/submit_hindcast_4km_nibi.sh.
++# Not for main.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "hindcast_2004_2006_nemo_nz50_core_prc_4km"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 4      # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++closure         = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++
++[sea_ice]
++air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
++ice_salinity               = 6          # g/kg
++ice_ocean_drag_coefficient = 5e-3
++ice_compressive_strength   = 20000      # P*, N/m²
++albedo                     = "ccsm3"    # state-dependent sea-ice albedo
++
++[time]
++start_date = 2004-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2006-09-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++jra55 = "multi_year"   # "multi_year": JRA55 for the run's own dates; "repeat_year": the 1990–91 repeat year
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
++                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
++                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
++                           # physics. Main has had no pressure on the ocean since #43.
++inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
++                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
++                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
++                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++
++[output]
++average_hours   = 120      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = true    # true: continue from the latest checkpoint in output_dir
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/slurm/clean_checkpoints.sh b/slurm/clean_checkpoints.sh
+new file mode 100644
+index 0000000..07c4218
+--- /dev/null
++++ b/slurm/clean_checkpoints.sh
+@@ -0,0 +1,23 @@
++#!/bin/bash
++# Removes the old checkpoints of a run, keeping the latest two and any iterations listed (e.g. a branch point):
++#   bash slurm/clean_checkpoints.sh <run folder> [iteration ...]
++# e.g. for the 5 km hindcast (between legs, or while a leg runs: the latest two are never touched):
++#   bash slurm/clean_checkpoints.sh /scratch/fpoulin/results/panarctic/output/hindcast_2004_2006_nemo_nz50_core_prc_5km
++# Prints what it removes and the space freed. A restart needs only the latest checkpoint.
++set -e
++run_folder=${1:?"usage: bash slurm/clean_checkpoints.sh <run folder> [iteration to keep ...]"}
++shift
++keep=" $* "
++mapfile -t files < <(ls "$run_folder"/arctic_checkpoint_iteration*.jld2 2>/dev/null |
++                     sed -E 's/.*iteration([0-9]+)\.jld2$/\1 &/' | sort -n | cut -d' ' -f2-)
++n=${#files[@]}
++freed=0
++for ((m = 0; m < n - 2; m++)); do
++    file=${files[$m]}
++    iteration=$(echo "$file" | sed -E 's/.*iteration([0-9]+)\.jld2$/\1/')
++    [[ "$keep" == *" $iteration "* ]] && { echo "keeping $file (listed)"; continue; }
++    size=$(du -k "$file" | cut -f1)
++    rm -f "$file" && freed=$((freed + size)) && echo "removed $file"
++done
++echo "kept the latest: ${files[@]: -2}"
++echo "freed $((freed / 1024 / 1024)) GiB"
+diff --git a/slurm/run_leg_clean_nibi.sbatch b/slurm/run_leg_clean_nibi.sbatch
+new file mode 100644
+index 0000000..943b51c
+--- /dev/null
++++ b/slurm/run_leg_clean_nibi.sbatch
+@@ -0,0 +1,31 @@
++#!/bin/bash -l
++# One leg of a chained run on Nibi, as run_leg_nibi.sbatch, and when the leg ends without error, removes the old
++# checkpoints (slurm/clean_checkpoints.sh: keeps the latest two and the iterations given after the run folder).
++#   sbatch slurm/run_leg_clean_nibi.sbatch config_X.toml <run folder> [iteration to keep ...]
++#SBATCH --account=def-fpoulin
++#SBATCH --gpus=h100:1
++#SBATCH --cpus-per-task=8
++#SBATCH --mem=120G
++#SBATCH --time=24:00:00
++#SBATCH --job-name=panarctic-leg4
++#SBATCH --output=%x-%j.out
++
++set -o pipefail
++config=${1:?"usage: sbatch slurm/run_leg_clean_nibi.sbatch config_X.toml run_folder [iteration to keep ...]"}
++run_folder=${2:?"usage: sbatch slurm/run_leg_clean_nibi.sbatch config_X.toml run_folder [iteration to keep ...]"}
++shift 2
++
++ocean_setup
++export NUMERICALEARTH_DATA_DIRECTORY=/scratch/fpoulin/ocean_data
++
++echo "job $SLURM_JOB_ID on $(hostname), config $config, started $(date)"
++echo "julia: $(command -v julia), data: $NUMERICALEARTH_DATA_DIRECTORY"
++ls "$run_folder"/arctic_checkpoint_* 2>/dev/null | tail -2
++rm -f "$run_folder/RUNNING"
++
++julia --project=. panarctic.jl "$config"
++status=$?
++echo "finished $(date), exit status $status"
++ls "$run_folder"/arctic_checkpoint_* 2>/dev/null | tail -2
++[ $status -eq 0 ] && bash slurm/clean_checkpoints.sh "$run_folder" "$@"
++exit $status
+diff --git a/slurm/submit_hindcast_4km_nibi.sh b/slurm/submit_hindcast_4km_nibi.sh
+new file mode 100644
+index 0000000..662cc29
+--- /dev/null
++++ b/slurm/submit_hindcast_4km_nibi.sh
+@@ -0,0 +1,23 @@
++#!/bin/bash
++# Submit the 4 km nz50 two-year hindcast (spin-up of the 4 / 2 / 1 km study) on Nibi as 13 chained jobs of 60 days each
++# (~16 h expected; leg k starts only if leg k−1 finished without error: --dependency=afterok). Leg 1 asks for 200 GB of
++# memory: it regrids GEBCO to 4 km first (then cached in field_cache). After each leg the old checkpoints are removed,
++# keeping the latest two and 2005-06-28 (iteration 43200 with dt = 10 min), the start of the 2 and 1 km runs.
++# Run from the clone's top folder:
++#   cd /scratch/fpoulin/software/panarctic-nibi && bash slurm/submit_hindcast_4km_nibi.sh
++# Watch: squeue -u $USER ; logs panarctic-leg4-<jobid>.out here. If a leg fails or runs out of time, the later ones stay
++# pending (DependencyNeverSatisfied): cancel them (scancel), fix, and resubmit from that leg: bash … <leg number>. A leg
++# resubmitted after a time-out continues from the latest checkpoint to its own end date.
++set -e
++first=${1:-1}
++run_folder=/scratch/fpoulin/results/panarctic/output/hindcast_2004_2006_nemo_nz50_core_prc_4km
++branch_iteration=43200
++previous=""
++for k in $(seq "$first" 13); do
++    config=$(printf "config_hindcast_2004_2006_nemo_core_prc_4km_nz50_leg%02d.toml" "$k")
++    [ -f "$config" ] || { echo "missing $config"; exit 1; }
++    dependency=${previous:+--dependency=afterok:$previous}
++    memory=""; [ "$k" -eq 1 ] && memory="--mem=200G"
++    previous=$(sbatch --parsable $dependency $memory slurm/run_leg_clean_nibi.sbatch "$config" "$run_folder" "$branch_iteration")
++    echo "leg $k: job $previous ($config)"
++done
+-- 
+2.43.0
+
