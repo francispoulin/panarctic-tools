@@ -106,8 +106,17 @@ const dm_gateway_labels = Dict("fram_strait" => "Fram", "barents_sea_opening" =>
 ##### Figure
 #####
 
-fig = Figure(size = (1500, 1250))
-ax = Axis(fig[1, 1]; aspect = DataAspect(), limits = (dm_x1 / 1e3, dm_x2 / 1e3, dm_y1 / 1e3, dm_y2 / 1e3))
+# Labels: black, no outline (Makie's outline eats into the glyphs), placed on land or light shelf where they read well
+const dm_label_at = Dict("bering_strait" => (-163.0, 63.0), "fram_strait" => (-22.0, 80.5),
+                         "barents_sea_opening" => (24.0, 68.8), "davis_strait" => (-50.0, 68.2))
+
+fig = Figure(size = (1500, 1350))
+Label(fig[1, 1:2], "Model domain and gateways: polar stereographic (λ₀ = 40°W), 15 to 4 km";
+      fontsize = 32, font = :bold, color = :black)
+Label(fig[2, 1], "Pacific open boundary (GLORYS12)"; fontsize = 28, color = :black)
+ax = Axis(fig[3, 1]; aspect = DataAspect(), limits = (dm_x1 / 1e3, dm_x2 / 1e3, dm_y1 / 1e3, dm_y2 / 1e3))
+Label(fig[4, 1], "Atlantic open boundary (GLORYS12)        bathymetry: GEBCO 2026 (IBCAO v4 north of 64°N)";
+      fontsize = 28, color = :black)
 hidedecorations!(ax)
 hm = heatmap!(ax, dm_xc, dm_yc, dm_depth; colormap = :deep, colorrange = (0, 5000), rasterize = 2)
 heatmap!(ax, dm_xc, dm_yc, dm_land; colormap = [RGBf(0.80, 0.78, 0.74), RGBf(0.80, 0.78, 0.74)], colorrange = (0, 2), rasterize = 2)
@@ -124,26 +133,19 @@ end
 
 # Open boundaries: the Atlantic (south, j = 1) and Pacific (north, j = Ny) edges of the rectangle
 const dm_obc = "#CC79A7"
-lines!(ax, [dm_x1, dm_x2] ./ 1e3, fill(dm_y1 / 1e3, 2); color = dm_obc, linewidth = 10)
-lines!(ax, [dm_x1, dm_x2] ./ 1e3, fill(dm_y2 / 1e3, 2); color = dm_obc, linewidth = 10)
-text!(ax, (dm_x1 + dm_x2) / 2e3, dm_y1 / 1e3 + 60; text = "open boundary: GLORYS12 (Atlantic)", align = (:center, :bottom),
-      color = dm_obc, fontsize = 32, font = :bold, strokecolor = :white, strokewidth = 3)
-text!(ax, (dm_x1 + dm_x2) / 2e3, dm_y2 / 1e3 - 60; text = "open boundary: GLORYS12 (Pacific)", align = (:center, :top),
-      color = dm_obc, fontsize = 32, font = :bold, strokecolor = :white, strokewidth = 3)
+lines!(ax, [dm_x1, dm_x2] ./ 1e3, fill(dm_y1 / 1e3, 2); color = dm_obc, linewidth = 12)
+lines!(ax, [dm_x1, dm_x2] ./ 1e3, fill(dm_y2 / 1e3, 2); color = dm_obc, linewidth = 12)
 
-# Sections: the four gateways bold and labelled, the Greenland–Scotland Ridge thin
-for (name, s) in dm_sections
+# The four gateways (sections.toml), labelled
+for (name, label) in dm_gateway_labels
+    s = dm_sections[name]
     x, y = dm_great_circle(Float64.(s["lon"]), Float64.(s["lat"]))
-    main = haskey(dm_gateway_labels, name)
-    lines!(ax, x, y; color = main ? "#F0E442" : (:white, 0.9), linewidth = main ? 6 : 3)
-    if main
-        k = length(x) ÷ 2
-        text!(ax, x[k], y[k]; text = dm_gateway_labels[name], fontsize = 36, font = :bold, color = :black,
-              strokecolor = :white, strokewidth = 4, offset = (12, 8), align = (:left, :bottom))
-    end
+    lines!(ax, x, y; color = "#F0E442", linewidth = 7)
+    lx, ly = dm_project(dm_label_at[name]...)
+    text!(ax, lx, ly; text = label, fontsize = 36, font = :bold, color = :black, align = (:center, :center))
 end
 
-Colorbar(fig[1, 2], hm; label = "depth (m)", height = Relative(0.7), labelsize = 30, ticklabelsize = 26)
-Label(fig[0, 1:2], "Model domain: polar stereographic (λ₀ = 40°W), 15 to 4 km, bathymetry GEBCO 2026 / IBCAO v4";
-      fontsize = 30, font = :bold)
+Colorbar(fig[3, 2], hm; label = "depth (m)", height = Relative(0.7), labelsize = 30, ticklabelsize = 26,
+         labelcolor = :black, ticklabelcolor = :black)
+rowgap!(fig.layout, 8)
 save_slide("domain_map", fig)

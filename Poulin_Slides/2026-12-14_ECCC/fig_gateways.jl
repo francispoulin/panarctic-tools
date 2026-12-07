@@ -89,7 +89,7 @@ for g in gw_gateways
         x = 1:length(labels)
         ax = Axis(fig[1, c]; title = "$g: " * lowercase(quantity_titles[quantity]) * " ($(gw_units[quantity]))",
                   xticks = (x, labels), xlabel = "30-day block, Sep 2005 – Aug 2006",
-                  ylabel = c == 1 ? "into the Arctic" : "")
+                  ylabel = c == 1 ? "transport into the Arctic" : "")
         hlines!(ax, [0]; color = ink, linewidth = 1)
         for r in gw_runs
             b = gw_data[r.name][quantity][g]
@@ -100,7 +100,7 @@ for g in gw_gateways
         end
         lines!(ax, x, ref.glorys; color = glorys_c, linewidth = 3, linestyle = :dot, label = "GLORYS12")
         # Tsubouchi et al.: a curve like the others, with the reading uncertainty as a band around it
-        tlabel = "Tsubouchi et al. (2018) ± $(gw_error[quantity]) $(gw_units[quantity])"
+        tlabel = "Tsubouchi et al. (2018), band: ±0.2 Sv, ±5 TW (read off their figures)"
         band!(ax, x, ref.tsubouchi .- gw_error[quantity], ref.tsubouchi .+ gw_error[quantity];
               color = (tsub_c, 0.15), label = tlabel)
         lines!(ax, x, ref.tsubouchi; color = tsub_c, linewidth = 3, label = tlabel)
