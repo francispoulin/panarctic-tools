@@ -1,0 +1,35 @@
+# Which runs the talk's figures use, and where the data are. Edit paths here, not in the scripts.
+#
+# Runs are found by scanning the folders below for run folders whose name matches the pattern. Grid spacing and
+# vertical levels are read from the folder name (`_10km`, `_7p5km`, `nz50`; no `km` means 15 km). A run without a
+# needed report (tsubouchi_comparison.md, eddy_energy_<from>_<to>.md) is skipped with a warning, so the figures can
+# be remade as runs finish: rerun make_all.jl.
+
+[paths]
+# The PanArcticShenanigans worktree whose project the scripts run in (domain.jl, sections.toml)
+repo = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-figures"
+# GEBCO 2026 (global 15″, includes IBCAO v4 north of 64°N): the folder is searched for a .nc file
+gebco_dir = "/mnt/autofs/bow.math/scratch/fpoulin/ocean_data/GEBCO"
+# A gateway report with GLORYS on Tsubouchi et al.'s blocks (Sep 2005 – Aug 2006): the test-098 CORE hindcast's
+glorys_report = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-098/output/hindcast_2004_2006_nemo_nz100_core/tsubouchi_comparison.md"
+
+# The reference run of the talk (Francis, 7 Dec): its folder name
+reference_run = "hindcast_2004_2006_nemo_nz100_core_prc"
+
+[[sources]]
+# The PR C hindcasts on pelee (15 km nz100 = PRC, 10 km nz100 and nz50, 7.5 km nz50, 15 km nz50)
+root    = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-ne-glorys/output"
+pattern = "^hindcast_2004_2006_nemo_nz\\d+_core_prc"
+kind    = "hindcast"
+
+[[sources]]
+# Nibi runs copied to pelee (5 km, 4 km): only their small report files are needed (see README)
+root    = "/mnt/autofs/bow.math/scratch/fpoulin/results/panarctic/nibi"
+pattern = "^hindcast_2004_2006_nemo_nz\\d+_core_prc"
+kind    = "hindcast"
+
+[[sources]]
+# The Sep–Oct 2005 twins started from GLORYS, with the hindcasts' physics (NEMO TKE, CORE), nz50
+root    = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-098/output"
+pattern = "^caa_\\d+(p\\d+)?km_nemo_core$"
+kind    = "twin"
