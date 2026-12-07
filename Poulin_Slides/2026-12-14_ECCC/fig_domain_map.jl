@@ -127,9 +127,9 @@ const dm_obc = "#CC79A7"
 lines!(ax, [dm_x1, dm_x2] ./ 1e3, fill(dm_y1 / 1e3, 2); color = dm_obc, linewidth = 10)
 lines!(ax, [dm_x1, dm_x2] ./ 1e3, fill(dm_y2 / 1e3, 2); color = dm_obc, linewidth = 10)
 text!(ax, (dm_x1 + dm_x2) / 2e3, dm_y1 / 1e3 + 60; text = "open boundary: GLORYS12 (Atlantic)", align = (:center, :bottom),
-      color = dm_obc, fontsize = 26, font = :bold)
+      color = dm_obc, fontsize = 32, font = :bold, strokecolor = :white, strokewidth = 3)
 text!(ax, (dm_x1 + dm_x2) / 2e3, dm_y2 / 1e3 - 60; text = "open boundary: GLORYS12 (Pacific)", align = (:center, :top),
-      color = dm_obc, fontsize = 26, font = :bold)
+      color = dm_obc, fontsize = 32, font = :bold, strokecolor = :white, strokewidth = 3)
 
 # Sections: the four gateways bold and labelled, the Greenland–Scotland Ridge thin
 for (name, s) in dm_sections
@@ -138,12 +138,12 @@ for (name, s) in dm_sections
     lines!(ax, x, y; color = main ? "#F0E442" : (:white, 0.9), linewidth = main ? 6 : 3)
     if main
         k = length(x) ÷ 2
-        text!(ax, x[k], y[k]; text = dm_gateway_labels[name], fontsize = 30, font = :bold, color = :white,
-              strokecolor = :black, strokewidth = 2, offset = (12, 8), align = (:left, :bottom))
+        text!(ax, x[k], y[k]; text = dm_gateway_labels[name], fontsize = 36, font = :bold, color = :black,
+              strokecolor = :white, strokewidth = 4, offset = (12, 8), align = (:left, :bottom))
     end
 end
 
-Colorbar(fig[1, 2], hm; label = "depth (m)", height = Relative(0.7))
+Colorbar(fig[1, 2], hm; label = "depth (m)", height = Relative(0.7), labelsize = 30, ticklabelsize = 26)
 Label(fig[0, 1:2], "Model domain: polar stereographic (λ₀ = 40°W), 15 to 4 km, bathymetry GEBCO 2026 / IBCAO v4";
-      fontsize = 26, font = :bold)
+      fontsize = 30, font = :bold)
 save_slide("domain_map", fig)
