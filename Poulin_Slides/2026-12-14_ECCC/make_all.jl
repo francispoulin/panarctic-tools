@@ -6,8 +6,13 @@
 #
 # One figure only: set `slides_only = ["fig_gateways.jl"]` before the include.
 
+using Dates
+
 slides_scripts = isdefined(Main, :slides_only) ? Main.slides_only :
                  ["fig_gateways.jl", "fig_year_to_year.jl", "fig_domain_map.jl"]
+
+slides_log = joinpath(@__DIR__, "figures", "make_all.log")
+write(slides_log, "make_all.jl, $(Dates.now())\n")
 
 for script in slides_scripts
     path = joinpath(@__DIR__, script)
@@ -16,6 +21,12 @@ for script in slides_scripts
     try
         Core.eval(Main, Expr(:module, true, name, Expr(:block, :(include($path)))))
     catch err
-        @error "$script failed" exception = (err, catch_backtrace())
+        bt = catch_backtrace()
+        @error "$script failed (details in $slides_log)" exception = (err, bt)
+        open(slides_log, "a") do io
+            println(io, "\n===== $script failed\n")
+            showerror(io, err, bt)
+            println(io)
+        end
     end
 end

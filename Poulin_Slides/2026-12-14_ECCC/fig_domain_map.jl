@@ -109,8 +109,8 @@ const dm_gateway_labels = Dict("fram_strait" => "Fram", "barents_sea_opening" =>
 fig = Figure(size = (1500, 1250))
 ax = Axis(fig[1, 1]; aspect = DataAspect(), limits = (dm_x1 / 1e3, dm_x2 / 1e3, dm_y1 / 1e3, dm_y2 / 1e3))
 hidedecorations!(ax)
-hm = heatmap!(ax, dm_xc, dm_yc, dm_depth; colormap = :deep, colorrange = (0, 5000))
-heatmap!(ax, dm_xc, dm_yc, dm_land; colormap = [RGBf(0.80, 0.78, 0.74), RGBf(0.80, 0.78, 0.74)], colorrange = (0, 2))
+hm = heatmap!(ax, dm_xc, dm_yc, dm_depth; colormap = :deep, colorrange = (0, 5000), rasterize = 2)
+heatmap!(ax, dm_xc, dm_yc, dm_land; colormap = [RGBf(0.80, 0.78, 0.74), RGBf(0.80, 0.78, 0.74)], colorrange = (0, 2), rasterize = 2)
 
 # Graticule
 for φ in 50:10:80
