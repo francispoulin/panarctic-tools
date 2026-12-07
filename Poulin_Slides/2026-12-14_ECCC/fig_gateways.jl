@@ -36,7 +36,7 @@ end
 #####
 
 gw_names  = [gw_gateways; "Sum"]
-gw_series = [(label = r.label * (r.name == gw_reference ? " (reference)" : ""), color = spacing_color(r.spacing),
+gw_series = Any[(label = r.label * (r.name == gw_reference ? " (reference)" : ""), color = spacing_color(r.spacing),
               values = q -> gw_annual(gw_data[r.name], q, :model)) for r in gw_runs]
 push!(gw_series, (label = "GLORYS12", color = glorys_c, values = q -> gw_annual(gw_glorys, q, :glorys)))
 push!(gw_series, (label = "Tsubouchi et al. (2018)", color = tsub_c, values = q -> gw_annual(gw_glorys, q, :tsubouchi)))
