@@ -118,8 +118,9 @@ if !isempty(yy_points)
         end
         ylims!(ax, low = 0)
     end
-    elements = [[LineElement(color = s.color), MarkerElement(color = s.color, marker = :circle)] for s in yy_sets]
-    append!(elements, [MarkerElement(color = ink, marker = :circle), MarkerElement(color = ink, marker = :rect)])
+    elements = Any[[LineElement(color = s.color), MarkerElement(color = s.color, marker = :circle)] for s in yy_sets]
+    push!(elements, [MarkerElement(color = ink, marker = :circle, markersize = 16)])
+    push!(elements, [MarkerElement(color = ink, marker = :rect, markersize = 16)])
     Legend(fig[2, 1:3], elements, [[s.label for s in yy_sets]; "100 levels"; "50 levels"];
            orientation = :horizontal, nbanks = 2)
     Label(fig[0, 1:3], "Kinetic energy in the deep Arctic basins (> 500 m), monthly means as Wang et al. (2020)";
