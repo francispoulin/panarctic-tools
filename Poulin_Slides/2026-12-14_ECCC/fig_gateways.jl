@@ -3,7 +3,8 @@
 #   gateways_annual        annual (day-weighted block) means of volume, heat and freshwater at Davis, Fram, the BSO,
 #                          Bering and their sum: every hindcast, GLORYS, Tsubouchi et al.
 #   gateway_blocks_<name>  volume and heat by 30-day block at one gateway: the reference run (bold), the other
-#                          hindcasts, GLORYS and Tsubouchi et al. (±0.2 Sv, ±5 TW: reading their figures)
+#                          hindcasts, GLORYS and Tsubouchi et al. (a curve with a ±0.2 Sv / ±5 TW band: reading
+#                          their figures)
 #
 # Reads each run's tsubouchi_comparison.md (analysis/tsubouchi_comparison.jl) and GLORYS from runs.toml's
 # glorys_report.
@@ -98,8 +99,12 @@ for g in gw_gateways
                    linestyle = r.levels == 50 ? :dash : :solid, label = r.label)
         end
         lines!(ax, x, ref.glorys; color = glorys_c, linewidth = 3, linestyle = :dot, label = "GLORYS12")
-        errorbars!(ax, x, ref.tsubouchi, fill(gw_error[quantity], length(x)); color = tsub_c, whiskerwidth = 10)
-        scatter!(ax, x, ref.tsubouchi; color = tsub_c, markersize = 13, label = "Tsubouchi et al. (2018)")
+        # Tsubouchi et al.: a curve like the others, with the reading uncertainty as a band around it
+        tlabel = "Tsubouchi et al. (2018) ± $(gw_error[quantity]) $(gw_units[quantity])"
+        band!(ax, x, ref.tsubouchi .- gw_error[quantity], ref.tsubouchi .+ gw_error[quantity];
+              color = (tsub_c, 0.15), label = tlabel)
+        lines!(ax, x, ref.tsubouchi; color = tsub_c, linewidth = 3, label = tlabel)
+        scatter!(ax, x, ref.tsubouchi; color = tsub_c, markersize = 13, label = tlabel)
     end
     Legend(fig[2, 1:2], fig.content[1]; orientation = :horizontal, nbanks = 2, merge = true)
     save_slide("gateway_blocks_$(lowercase(g))", fig)
