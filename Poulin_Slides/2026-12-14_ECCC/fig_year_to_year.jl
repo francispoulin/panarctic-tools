@@ -5,6 +5,8 @@
 #                           where the report has it; Tsubouchi et al.'s Sep and Oct 2005 blocks
 #   eke_resolution          deep-basin EKE (0–200 m, 50–200 m) and MKE against grid spacing: hindcasts in year 1
 #                           and year 2, and the Sep–Oct 2005 twins started from GLORYS
+#   eke_resolution_change   the same as percent change from each series' coarsest run, with Wang et al.'s (2020)
+#                           change from 4 to 1 km (EKE +40 %, TKE +15 %) for comparison
 #
 # Reads tsubouchi_comparison.md and eddy_energy_2004-09-01_2004-10-31.md / eddy_energy_2005-09-01_2005-10-31.md in
 # each run folder (analysis/eddy_energy.jl --from … --to …). Missing reports: that run is left out (warning).
@@ -134,4 +136,47 @@ if !isempty(yy_points)
                                  p.e.spacing, p.e.MKE, p.e.EKE, p.e.TKE, p.e.EKE_deep))
         end
     end
+end
+
+#####
+##### Percent change from the coarsest run of each series
+#####
+
+if !isempty(yy_points)
+    fig = Figure(size = slide_size)
+    spacings = sort(unique([p.run.spacing for p in yy_points]); rev = true)
+    yy_wang = Dict(:EKE => 40.0, :EKE_deep => NaN, :TKE => 15.0)
+    for (c, (field, title)) in enumerate(((:EKE, "EKE, 0–200 m"), (:EKE_deep, "EKE, 50–200 m (halocline)"),
+                                           (:TKE, "TKE, 0–200 m")))
+        ax = Axis(fig[1, c]; title, xlabel = "grid spacing (km)", xreversed = true,
+                  xticks = (spacings, spacing_text.(spacings)), ylabel = c == 1 ? "change from the coarsest run (%)" : "")
+        hlines!(ax, [0]; color = ink, linewidth = 1)
+        w = yy_wang[field]
+        if !isnan(w)
+            hlines!(ax, [w]; color = tsub_c, linestyle = :dash, linewidth = 2)
+            text!(ax, first(spacings), w; text = "Wang et al. (2020), 4 → 1 km: +$(round(Int, w)) %",
+                  align = (:left, :bottom), offset = (4, 4), fontsize = 18, color = :black)
+        end
+        for s in yy_sets, nz in (100, 50)
+            pts = sort(filter(p -> p.set === s && p.run.levels == nz, yy_points), by = p -> -p.run.spacing)
+            length(pts) ≥ 2 || continue
+            base = getfield(first(pts).e, field)
+            x = [p.run.spacing for p in pts]
+            y = [100 * (getfield(p.e, field) / base - 1) for p in pts]
+            scatterlines!(ax, x, y; color = s.color, marker = nz == 100 ? :circle : :rect, markersize = 16,
+                          linewidth = 3, linestyle = nz == 100 ? :solid : :dash)
+            for (xi, yi) in zip(x[2:end], y[2:end])
+                text!(ax, xi, yi; text = @sprintf("%+.0f %%", yi), align = (:center, :bottom), offset = (0, 10),
+                      fontsize = 17, color = :black)
+            end
+        end
+    end
+    elements = Any[[LineElement(color = s.color), MarkerElement(color = s.color, marker = :circle)] for s in yy_sets]
+    push!(elements, [MarkerElement(color = ink, marker = :circle, markersize = 16)])
+    push!(elements, [MarkerElement(color = ink, marker = :rect, markersize = 16)])
+    Legend(fig[2, 1:3], elements, [[s.label for s in yy_sets]; "100 levels"; "50 levels"];
+           orientation = :horizontal, nbanks = 2)
+    Label(fig[0, 1:3], "Eddy energy against grid spacing, deep Arctic basins: change from the coarsest run";
+          fontsize = 26, font = :bold)
+    save_slide("eke_resolution_change", fig)
 end

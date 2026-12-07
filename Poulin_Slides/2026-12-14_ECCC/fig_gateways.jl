@@ -37,28 +37,45 @@ end
 #####
 
 gw_names  = [gw_gateways; "Sum"]
-gw_series = Any[(label = r.label * (r.name == gw_reference ? " (reference)" : ""), color = spacing_color(r.spacing),
-              values = q -> gw_annual(gw_data[r.name], q, :model)) for r in gw_runs]
-push!(gw_series, (label = "GLORYS12", color = glorys_c, values = q -> gw_annual(gw_glorys, q, :glorys)))
-push!(gw_series, (label = "Tsubouchi et al. (2018)", color = tsub_c, values = q -> gw_annual(gw_glorys, q, :tsubouchi)))
-
-fig = Figure(size = slide_size)
-n = length(gw_series)
-width = 0.8 / n
-for (c, quantity) in enumerate(("volume", "heat", "freshwater"))
-    ax = Axis(fig[1, c]; title = quantity_titles[quantity] * " ($(gw_units[quantity]))",
-              xticks = (1:length(gw_names), gw_names), xticklabelrotation = 0)
-    hlines!(ax, [0]; color = ink, linewidth = 1)
-    for (k, s) in enumerate(gw_series)
-        v = s.values(quantity)
-        x = (1:length(gw_names)) .+ (k - (n + 1) / 2) * width
-        barplot!(ax, x, [v[g] for g in gw_names]; width, color = s.color, label = s.label)
-    end
-    c == 1 && (ax.ylabel = "into the Arctic")
+# Observations first, then the runs (coarsest first), then GLORYS
+gw_series = Any[(label = "Tsubouchi et al. (2018)", color = tsub_c, values = q -> gw_annual(gw_glorys, q, :tsubouchi))]
+for r in gw_runs
+    push!(gw_series, (label = r.label * (r.name == gw_reference ? " (reference)" : ""), color = spacing_color(r.spacing),
+                      values = q -> gw_annual(gw_data[r.name], q, :model)))
 end
-Legend(fig[2, 1:3], fig.content[1]; orientation = :horizontal, nbanks = 2, tellheight = true)
-Label(fig[0, 1:3], "Gateway transports, Sep 2005 – Aug 2006 (Tsubouchi et al.'s year)"; fontsize = 28, font = :bold)
-save_slide("gateways_annual", fig)
+push!(gw_series, (label = "GLORYS12", color = glorys_c, values = q -> gw_annual(gw_glorys, q, :glorys)))
+
+# Grouped bars, one panel per quantity; the Sum bars carry their values
+function gw_annual_figure(name, quantities, title)
+    fig = Figure(size = slide_size)
+    n = length(gw_series)
+    width = 0.8 / n
+    for (c, quantity) in enumerate(quantities)
+        ax = Axis(fig[1, c]; title = quantity_titles[quantity] * " ($(gw_units[quantity]))",
+                  xticks = (1:length(gw_names), gw_names), ylabel = c == 1 ? "transport into the Arctic" : "",
+                  yautolimitmargin = (0.12, 0.15))            # room for the numbers on the Sum bars
+        hlines!(ax, [0]; color = ink, linewidth = 1)
+        for (k, s) in enumerate(gw_series)
+            v = s.values(quantity)
+            x = (1:length(gw_names)) .+ (k - (n + 1) / 2) * width
+            y = [v[g] for g in gw_names]
+            barplot!(ax, x, y; width, color = s.color, label = s.label)
+            ys = last(y)                                   # Sum
+            isnan(ys) && continue
+            digits = quantity == "volume" ? 2 : 0
+            # written upwards from the bar's end, so that neighbouring numbers do not overlap
+            text!(ax, last(x), ys; text = digits == 2 ? @sprintf("%.2f", ys) : @sprintf("%.0f", ys),
+                  rotation = π / 2, align = (ys ≥ 0 ? :left : :right, :center), offset = (0, ys ≥ 0 ? 6 : -6),
+                  fontsize = 18, color = :black)
+        end
+    end
+    Legend(fig[2, 1:length(quantities)], fig.content[1]; orientation = :horizontal, nbanks = 2, tellheight = true)
+    Label(fig[0, 1:length(quantities)], title; fontsize = 28, font = :bold)
+    save_slide(name, fig)
+end
+
+gw_annual_figure("gateways_annual", ("volume", "heat"), "Gateway transports, Sep 2005 – Aug 2006 (Tsubouchi et al.'s year)")
+gw_annual_figure("gateways_annual_freshwater", ("freshwater",), "Freshwater transport, Sep 2005 – Aug 2006 (relative to Tsubouchi et al.'s salinity)")
 
 # The same numbers as a table, for the speaker notes
 open(joinpath(slides_figs, "gateways_annual.md"), "w") do io
