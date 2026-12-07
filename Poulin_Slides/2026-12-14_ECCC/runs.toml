@@ -33,3 +33,9 @@ kind    = "hindcast"
 root    = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-098/output"
 pattern = "^caa_\\d+(p\\d+)?km_nemo_core$"
 kind    = "twin"
+
+[[sources]]
+# The same twins in their own folders (the 5 km twin is only here); a run seen twice (symlink) is kept once
+root    = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-ne-glorys/output"
+pattern = "^caa_\\d+(p\\d+)?km_nemo_core$"
+kind    = "twin"

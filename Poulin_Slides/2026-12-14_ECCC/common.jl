@@ -32,6 +32,7 @@ function find_runs()
             occursin(Regex(source["pattern"]), name) || continue
             folder = joinpath(root, name)
             isdir(folder) || continue
+            any(r -> realpath(r.folder) == realpath(folder), runs) && continue   # the same run through a symlink
             kind = source["kind"]
             Δ  = run_spacing(name)
             nz = run_levels(name, kind)
