@@ -112,8 +112,9 @@ for g in gw_gateways
             b = gw_data[r.name][quantity][g]
             v = copy(b.model); v[b.days .== 0] .= NaN
             main = r.name == gw_reference
-            lines!(ax, x[1:length(v)], v; color = spacing_color(r.spacing), linewidth = main ? 4 : 2,
-                   linestyle = r.levels == 50 ? :dash : :solid, label = r.label)
+            scatterlines!(ax, x[1:length(v)], v; color = spacing_color(r.spacing), linewidth = main ? 4 : 2,
+                          linestyle = r.levels == 50 ? :dash : :solid, label = r.label,
+                          marker = spacing_marker(r.spacing), markersize = main ? 16 : 12)
         end
         lines!(ax, x, ref.glorys; color = glorys_c, linewidth = 3, linestyle = :dot, label = "GLORYS12")
         # Tsubouchi et al.: a curve like the others, with the reading uncertainty as a band around it
@@ -121,7 +122,7 @@ for g in gw_gateways
         band!(ax, x, ref.tsubouchi .- gw_error[quantity], ref.tsubouchi .+ gw_error[quantity];
               color = (tsub_c, 0.15), label = tlabel)
         lines!(ax, x, ref.tsubouchi; color = tsub_c, linewidth = 3, label = tlabel)
-        scatter!(ax, x, ref.tsubouchi; color = tsub_c, markersize = 13, label = tlabel)
+        scatter!(ax, x, ref.tsubouchi; color = tsub_c, marker = :hexagon, markersize = 15, label = tlabel)
     end
     Legend(fig[2, 1:2], fig.content[1]; orientation = :horizontal, nbanks = 2, merge = true)
     save_slide("gateway_blocks_$(lowercase(g))", fig)

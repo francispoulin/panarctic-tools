@@ -96,9 +96,9 @@ function yy_eke(r, from, to)
     return eddy_energy_summary(file)
 end
 
-yy_sets = [(label = "hindcast, year 1 (Sep–Oct 2004)", color = yy_c1, runs = yy_hindcasts, from = "2004-09-01", to = "2004-10-31"),
-           (label = "hindcast, year 2 (Sep–Oct 2005)", color = yy_c2, runs = yy_hindcasts, from = "2005-09-01", to = "2005-10-31"),
-           (label = "twin from GLORYS (Sep–Oct 2005)", color = yy_ct, runs = yy_twins,     from = "2005-09-01", to = "2005-10-31")]
+yy_sets = [(label = "hindcast, year 1 (Sep–Oct 2004)", color = yy_c1, marker = :circle, runs = yy_hindcasts, from = "2004-09-01", to = "2004-10-31"),
+           (label = "hindcast, year 2 (Sep–Oct 2005)", color = yy_c2, marker = :rect, runs = yy_hindcasts, from = "2005-09-01", to = "2005-10-31"),
+           (label = "twin from GLORYS (Sep–Oct 2005)", color = yy_ct, marker = :utriangle, runs = yy_twins,     from = "2005-09-01", to = "2005-10-31")]
 
 yy_points = [(set = s, run = r, e = yy_eke(r, s.from, s.to)) for s in yy_sets for r in s.runs]
 filter!(p -> !isnothing(p.e), yy_points)
@@ -115,14 +115,15 @@ if !isempty(yy_points)
             isempty(pts) && continue
             x = [p.run.spacing for p in pts]
             y = [getfield(p.e, field) for p in pts]
-            scatterlines!(ax, x, y; color = s.color, marker = nz == 100 ? :circle : :rect, markersize = 16,
+            scatterlines!(ax, x, y; color = s.color, marker = s.marker, markersize = 18,   # marker: the set; dash: 50 levels
                           linewidth = 3, linestyle = nz == 100 ? :solid : :dash)
         end
         ylims!(ax, low = 0)
     end
-    elements = Any[[LineElement(color = s.color), MarkerElement(color = s.color, marker = :circle)] for s in yy_sets]
-    push!(elements, [MarkerElement(color = ink, marker = :circle, markersize = 16)])
-    push!(elements, [MarkerElement(color = ink, marker = :rect, markersize = 16)])
+    elements = Any[[LineElement(color = s.color), MarkerElement(color = s.color, marker = s.marker, markersize = 18)]
+                   for s in yy_sets]
+    push!(elements, [LineElement(color = ink, linestyle = :solid, linewidth = 3)])
+    push!(elements, [LineElement(color = ink, linestyle = :dash, linewidth = 3)])
     Legend(fig[2, 1:3], elements, [[s.label for s in yy_sets]; "100 levels"; "50 levels"];
            orientation = :horizontal, nbanks = 2)
     Label(fig[0, 1:3], "Kinetic energy in the deep Arctic basins (> 500 m), monthly means as Wang et al. (2020)";
@@ -163,7 +164,7 @@ if !isempty(yy_points)
             base = getfield(first(pts).e, field)
             x = [p.run.spacing for p in pts]
             y = [100 * (getfield(p.e, field) / base - 1) for p in pts]
-            scatterlines!(ax, x, y; color = s.color, marker = nz == 100 ? :circle : :rect, markersize = 16,
+            scatterlines!(ax, x, y; color = s.color, marker = s.marker, markersize = 18,   # marker: the set; dash: 50 levels
                           linewidth = 3, linestyle = nz == 100 ? :solid : :dash)
             for (xi, yi) in zip(x[2:end], y[2:end])
                 text!(ax, xi, yi; text = @sprintf("%+.0f %%", yi), align = (:center, :bottom), offset = (0, 10),
@@ -171,9 +172,10 @@ if !isempty(yy_points)
             end
         end
     end
-    elements = Any[[LineElement(color = s.color), MarkerElement(color = s.color, marker = :circle)] for s in yy_sets]
-    push!(elements, [MarkerElement(color = ink, marker = :circle, markersize = 16)])
-    push!(elements, [MarkerElement(color = ink, marker = :rect, markersize = 16)])
+    elements = Any[[LineElement(color = s.color), MarkerElement(color = s.color, marker = s.marker, markersize = 18)]
+                   for s in yy_sets]
+    push!(elements, [LineElement(color = ink, linestyle = :solid, linewidth = 3)])
+    push!(elements, [LineElement(color = ink, linestyle = :dash, linewidth = 3)])
     Legend(fig[2, 1:3], elements, [[s.label for s in yy_sets]; "100 levels"; "50 levels"];
            orientation = :horizontal, nbanks = 2)
     Label(fig[0, 1:3], "Eddy energy against grid spacing, deep Arctic basins: change from the coarsest run";
