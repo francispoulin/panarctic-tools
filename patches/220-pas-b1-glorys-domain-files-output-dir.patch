@@ -1,0 +1,372 @@
+From 4d79893c14cbb3c2c11e602eb777459c8c0c6e4a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 20:31:33 -0500
+Subject: [PATCH 1/4] 174: GLORYS read from domain-wide files;
+ analysis/download_glorys.jl downloads them ahead
+
+read_glorys cuts a region out of the domain-wide file of the variable and day (downloaded if missing), unless the
+region already has files of its own (its static file is on disk), which it keeps using so that earlier results keep
+their exact cells. analysis/download_glorys.jl downloads the domain-wide files for a range of days and variables, day by
+day, skipping files already there, with retries and an estimate of the time left.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbhhvnbQDNZva9zGyHWKnC
+---
+ analysis/download_glorys.jl | 76 +++++++++++++++++++++++++++++++++++++
+ validation/glorys.jl        | 35 ++++++++++++-----
+ 2 files changed, 102 insertions(+), 9 deletions(-)
+ create mode 100644 analysis/download_glorys.jl
+
+diff --git a/analysis/download_glorys.jl b/analysis/download_glorys.jl
+new file mode 100644
+index 0000000..6ed8aad
+--- /dev/null
++++ b/analysis/download_glorys.jl
+@@ -0,0 +1,76 @@
++# Download GLORYS over the whole domain (all longitudes, φ_south to 90°N, all depths), one file per variable and day,
++# into data_dir (paths.toml or your paths_local.toml), so that analyses never wait for downloads: validation/glorys.jl
++# cuts every region out of these files. Files already on disk are skipped; the days go in order, all variables of a day
++# before the next day, so an interrupted download leaves whole days. Serial (one request at a time to Copernicus Marine).
++#
++#   julia +1.13 --project=. analysis/download_glorys.jl --from 2004-09-01 --to 2006-09-01
++#
++# or in a REPL (a new module name per run):
++#
++#   empty!(ARGS); append!(ARGS, ["--from", "2004-09-01", "--to", "2006-09-01"])
++#   @eval module GlorysDownload1; include("analysis/download_glorys.jl"); end
++#
++# Options: --from, --to (first and last day, both included), --variables (comma-separated, default: all nine below),
++# --dry-run (count what is missing and stop). One 3-D variable is ~0.23 GB per day; check the free space first.
++
++include("../validation_config.jl")   # data_dir, command_line_option
++include("../domain.jl")              # φ_south
++include("../validation/glorys.jl")
++
++using Dates
++
++download_glorys_variables = [:temperature, :salinity, :u_velocity, :v_velocity, :free_surface,
++                             :sea_ice_concentration, :sea_ice_thickness, :sea_ice_u_velocity, :sea_ice_v_velocity]
++
++download_glorys_first_day = Date(command_line_option("from", "2004-09-01"))
++download_glorys_last_day  = Date(command_line_option("to", "2006-09-01"))
++download_glorys_names     = Symbol.(split(command_line_option("variables", join(download_glorys_variables, ",")), ","))
++download_glorys_dry_run   = "--dry-run" in ARGS
++
++download_glorys_metadatum(name, day) =
++    Metadatum(name; dataset = GLORYSDaily(), date = DateTime(day), region = glorys_domain_region(), dir = glorys_dir)
++
++function download_glorys_missing(days, names)
++    return [(day, name) for day in days for name in names
++            if !isfile(metadata_path(download_glorys_metadatum(name, day)))]
++end
++
++# One file, a few tries 30 s apart; a file left by a failed try is removed first
++function download_glorys_file(name, day; tries = 3)
++    metadatum = download_glorys_metadatum(name, day)
++    for attempt in 1:tries
++        try
++            return Downloads.download(metadatum)
++        catch error
++            path = metadata_path(metadatum)
++            isfile(path) && rm(path)
++            attempt == tries && rethrow()
++            @warn "GLORYS $name $day: try $attempt failed ($(sprint(showerror, error)[1:min(end, 200)])); again in 30 s"
++            sleep(30)
++        end
++    end
++end
++
++function download_glorys(days, names; dry_run = false)
++    static = Metadatum(:depth; dataset = GLORYSStatic(), region = glorys_domain_region(), dir = glorys_dir)
++    isfile(metadata_path(static)) || dry_run || Downloads.download(static)
++
++    missing_files = download_glorys_missing(days, names)
++    @info "GLORYS over the domain, $(first(days)) to $(last(days)), $(join(names, ", ")): " *
++          "$(length(missing_files)) of $(length(days) * length(names)) files to download, into $glorys_dir"
++    dry_run && return nothing
++
++    started = time()
++    for (n, (day, name)) in enumerate(missing_files)
++        download_glorys_file(name, day)
++        elapsed = (time() - started) / 3600
++        remaining = elapsed / n * (length(missing_files) - n)
++        @info @sprintf("GLORYS %s %s: %d of %d done, %.1f h so far, ~%.1f h to go", name, day, n,
++                       length(missing_files), elapsed, remaining)
++    end
++    @info "GLORYS download done"
++    return nothing
++end
++
++download_glorys(download_glorys_first_day:Day(1):download_glorys_last_day, download_glorys_names;
++                dry_run = download_glorys_dry_run)
+diff --git a/validation/glorys.jl b/validation/glorys.jl
+index a43f353..00c2f00 100644
+--- a/validation/glorys.jl
++++ b/validation/glorys.jl
+@@ -6,7 +6,7 @@
+ 
+ using NumericalEarth, Dates
+ using CopernicusMarine   # enables the GLORYS download extension
+-using NumericalEarth.DataWrangling: BoundingBox, Metadatum, NCDatasets, Downloads, default_download_directory
++using NumericalEarth.DataWrangling: BoundingBox, Metadatum, NCDatasets, Downloads, default_download_directory, metadata_path
+ using NumericalEarth.DataWrangling.GLORYS: GLORYSDaily, GLORYSMonthly, GLORYSStatic, GLORYS_dataset_variable_names
+ using .NCDatasets: Dataset, dimnames
+ using Printf
+@@ -14,24 +14,41 @@ using Oceananigans.BoundaryConditions: fill_halo_regions!
+ 
+ glorys_dir = isempty(data_dir) ? default_download_directory(GLORYSDaily()) : data_dir
+ 
+-# A GLORYS variable over `region` (one day or month, or static), with NaN on land: (; lon, lat, depth, data)
++# GLORYS over the whole domain: one file per variable and day (or month), shared by every region and analysis
++# (analysis/download_glorys.jl downloads them ahead)
++glorys_domain_region() = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++
++# The indices of `coordinates` (increasing) within `bounds`
++function glorys_index_range(coordinates, bounds)
++    first_index, last_index = findfirst(>=(bounds[1]), coordinates), findlast(<=(bounds[2]), coordinates)
++    (isnothing(first_index) || isnothing(last_index) || first_index > last_index) &&
++        error("GLORYS's domain files have no points in $bounds")
++    return first_index:last_index
++end
++
++# A GLORYS variable over `region` (one day or month, or static), with NaN on land: (; lon, lat, depth, data). Cut out of
++# the domain-wide file (downloaded if missing), unless `region` has files of its own from before (its static file is
++# on disk): then from those, as before, so that regions computed earlier keep their exact cells.
+ function read_glorys(name, dataset, region; date = nothing)
+-    metadata = isnothing(date) ? Metadatum(name; dataset, region, dir = glorys_dir) :
+-                                 Metadatum(name; dataset, date, region, dir = glorys_dir)
+-    path = Downloads.download(metadata)
++    metadatum(file_region) = isnothing(date) ? Metadatum(name; dataset, region = file_region, dir = glorys_dir) :
++                                               Metadatum(name; dataset, date, region = file_region, dir = glorys_dir)
++    own_files = isfile(metadata_path(Metadatum(:depth; dataset = GLORYSStatic(), region, dir = glorys_dir)))
++    path = Downloads.download(metadatum(own_files ? region : glorys_domain_region()))
+     ds   = Dataset(path)
+     var  = ds[GLORYS_dataset_variable_names[name]]
+     lon, lat = Float64.(ds["longitude"][:]), Float64.(ds["latitude"][:])
++    i = own_files ? eachindex(lon) : glorys_index_range(lon, region.longitude)
++    j = own_files ? eachindex(lat) : glorys_index_range(lat, region.latitude)
+     dims = dimnames(var)
+     if "depth" in dims
+         dims[1:3] == ("longitude", "latitude", "depth") || error("unexpected dimensions $dims in $path")
+-        data, depth = Float64.(coalesce.(var[:, :, :, 1], NaN)), Float64.(ds["depth"][:])
++        data, depth = Float64.(coalesce.(var[i, j, :, 1], NaN)), Float64.(ds["depth"][:])
+     else
+         dims[1:2] == ("longitude", "latitude") || error("unexpected dimensions $dims in $path")
+-        data, depth = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, 1] : var[:, :], NaN)), nothing
++        data, depth = Float64.(coalesce.(ndims(var) == 3 ? var[i, j, 1] : var[i, j], NaN)), nothing
+     end
+     close(ds)
+-    return (; lon, lat, depth, data)
++    return (; lon = lon[i], lat = lat[j], depth, data)
+ end
+ 
+ # Interfaces of GLORYS's levels (m below the surface), halfway between the level depths, the top one at the surface
+@@ -101,7 +118,7 @@ function glorys_ocean_diagnostics!(days; settings, set_names)
+     folder  = glorys_folder()
+     dataset = glorys_means() == "monthly" ? GLORYSMonthly() : GLORYSDaily()
+     periods = glorys_periods(days)
+-    region  = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++    region  = glorys_domain_region()
+     grid, levels, depths = glorys_grid(region, first(periods); dataset)
+     within = within_model_domain(grid)
+     sets   = [region_masks(grid; set, within) for set in set_names]
+-- 
+2.43.0
+
+
+From dda6f10fad7f0bb447e3bccf866a27c4958da355 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 13:45:12 -0500
+Subject: [PATCH 2/4] --output-dir: analyses read a run's own folder and write
+ reports and figures there
+
+config.jl: an optional `--output-dir <folder>` after the config sets output_dir to that folder (it must exist) and
+figure_dir to the same folder, so any analysis or plotting script that includes config.jl can work on a run kept
+anywhere (another worktree, a cluster copy) without links into output_dir. Without the option nothing changes.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ config.jl | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/config.jl b/config.jl
+index dbbf5af..20e1451 100644
+--- a/config.jl
++++ b/config.jl
+@@ -21,8 +21,21 @@ atmosphere_forcing = lowercase(get(atmosphere_config, "forcing", "jra55"))
+ atmosphere_forcing in ("jra55",) || error("Unknown [atmosphere] forcing \"$atmosphere_forcing\" in $config_file; use \"jra55\"")
+ 
+ experiment = get(config, "experiment", "")   # "" (or no setting): directly in output_dir and figure_dir
+-output_dir = mkpath(joinpath(paths["output_dir"], experiment))   # model output
+-figure_dir = mkpath(joinpath(paths["figure_dir"], experiment))   # figures and movies
++
++# Optional `--output-dir <folder>` after the config (analysis and plotting scripts): read the run from that folder
++# directly, for example ../panarctic-ne-glorys/output/caa_10km_nemo_core, instead of output_dir/<experiment>, and write
++# the reports and figures there too, so everything about a run is in one folder (no links needed). Without it, as before.
++config_output_option = findfirst(==("--output-dir"), ARGS)
++if isnothing(config_output_option)
++    output_dir = mkpath(joinpath(paths["output_dir"], experiment))   # model output
++    figure_dir = mkpath(joinpath(paths["figure_dir"], experiment))   # figures and movies
++else
++    config_output_option == length(ARGS) && error("--output-dir needs a folder after it")
++    output_dir = abspath(ARGS[config_output_option + 1])
++    isdir(output_dir) || error("--output-dir: no folder $output_dir")
++    figure_dir = output_dir
++    @info "Run folder from --output-dir: reading and writing in $output_dir (figures too)"
++end
+ run_config_file = joinpath(output_dir, "config.toml")   # copy of the config of the latest run, written by panarctic.jl
+ run_paths_file  = joinpath(output_dir, "paths.toml")    # and of its folders
+ 
+-- 
+2.43.0
+
+
+From f51078126c1e52a31f997195e294f243fbdc9346 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 20:46:24 -0500
+Subject: [PATCH 3/4] 213: plotting reads the run folder given by --output-dir
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+plotting/runs.jl: run_folder(c) — the first run's diagnostics from config.jl's
+run_diagnostics_dir, which follows --output-dir (patch 199); other runs as before.
+read_run and sea_ice.jl's sea_ice_run_file use it. Without --output-dir nothing changes.
+---
+ plotting/runs.jl    | 11 +++++++++--
+ plotting/sea_ice.jl |  3 +--
+ 2 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/plotting/runs.jl b/plotting/runs.jl
+index 8f1916c..46a5050 100644
+--- a/plotting/runs.jl
++++ b/plotting/runs.jl
+@@ -21,11 +21,18 @@ length(configs) ≤ length(run_colors) ||
+ figures = length(configs) == 1 ? figure_dir : mkpath(joinpath(paths["figure_dir"], "compare_" * join(experiments, "_")))
+ title   = join(experiments, ", ")
+ 
++# A run's diagnostics folder: for the first run config.jl's run_diagnostics_dir (which follows --output-dir), for the
++# others diagnostics_dir/<experiment>, or output_dir/<experiment> without diagnostics_dir, as config.jl
++function run_folder(c)
++    c === first(configs) && return run_diagnostics_dir
++    base = isempty(get(paths, "diagnostics_dir", "")) ? paths["output_dir"] : paths["diagnostics_dir"]
++    return joinpath(base, get(c, "experiment", ""))
++end
++
+ # A run's diagnostics file `name`_<set>.jld2 (e.g. "ocean_content"), with its dates as DateTime, its start, and its
+ # averaging window
+ function read_run(c, experiment, name, set)
+-    base = isempty(get(paths, "diagnostics_dir", "")) ? paths["output_dir"] : paths["diagnostics_dir"]   # as config.jl
+-    file = joinpath(base, get(c, "experiment", ""), "$(name)_$(lowercase(set)).jld2")
++    file = joinpath(run_folder(c), "$(name)_$(lowercase(set)).jld2")
+     isfile(file) || error("No $file: run analysis/ocean_diagnostics.jl for $experiment first")
+     d = read_entries(file)
+     return merge(d, (; dates = DateTime.(d.dates), start = DateTime(c["time"]["start_date"]),
+diff --git a/plotting/sea_ice.jl b/plotting/sea_ice.jl
+index d12d950..6db2032 100644
+--- a/plotting/sea_ice.jl
++++ b/plotting/sea_ice.jl
+@@ -25,8 +25,7 @@ include("date_ticks.jl")   # absolute dates on the time axes
+ using Printf
+ 
+ # A run's file `name`_<set>.jld2 in its diagnostics folder (as read_run), which may be missing
+-sea_ice_run_file(c, name, set) = joinpath(isempty(get(paths, "diagnostics_dir", "")) ? paths["output_dir"] : paths["diagnostics_dir"],
+-                                  get(c, "experiment", ""), "$(name)_$(lowercase(set)).jld2")
++sea_ice_run_file(c, name, set) = joinpath(run_folder(c), "$(name)_$(lowercase(set)).jld2")
+ 
+ sea_ice_mean(x) = (f = filter(isfinite, x); isempty(f) ? NaN : sum(f) / length(f))
+ 
+-- 
+2.43.0
+
+
+From af256e83b011a120c775ff14e6ad2bcb0aad6810 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 13:46:10 -0500
+Subject: [PATCH 4/4] Tests: GLORYS cut from domain-wide files,
+ download_glorys.jl, --output-dir
+
+unit.jl: glorys_index_range (the points inside a region's bounds, bounds included; an error with none) and the domain
+region. Group validation: plotting/sea_ice.jl with --output-dir writes its figures and report into the run's folder,
+and fails without a folder or with one that does not exist; analysis/download_glorys.jl fetches two days of two
+variables (synthetic) and a --dry-run afterwards finds them all. download_glorys.jl's REPL usage sets Base.ARGS.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/download_glorys.jl |  2 +-
+ test/README.md              |  2 +-
+ test/runtests.jl            | 14 ++++++++++++++
+ test/unit.jl                |  6 ++++++
+ 4 files changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/analysis/download_glorys.jl b/analysis/download_glorys.jl
+index 6ed8aad..4950ccf 100644
+--- a/analysis/download_glorys.jl
++++ b/analysis/download_glorys.jl
+@@ -7,7 +7,7 @@
+ #
+ # or in a REPL (a new module name per run):
+ #
+-#   empty!(ARGS); append!(ARGS, ["--from", "2004-09-01", "--to", "2006-09-01"])
++#   empty!(Base.ARGS); append!(Base.ARGS, ["--from", "2004-09-01", "--to", "2006-09-01"])
+ #   @eval module GlorysDownload1; include("analysis/download_glorys.jl"); end
+ #
+ # Options: --from, --to (first and last day, both included), --variables (comma-separated, default: all nine below),
+diff --git a/test/README.md b/test/README.md
+index c488c48..d734443 100644
+--- a/test/README.md
++++ b/test/README.md
+@@ -28,7 +28,7 @@ PANARCTIC_TESTS=unit,model julia +1.13 --project=. test/runtests.jl   # some gro
+ | `unit` | `unit.jl`, and the validation datasets' diagnostics that need no run |
+ | `model` | the main run (`ci`: 2 days, 12-hour averages), offline transports |
+ | `variant` | `ci_variant` (the same 2 days, daily averages, the other options), offline transports |
+-| `validation` | `compare_with_validation.jl` for `ci` |
++| `validation` | `compare_with_validation.jl` for `ci`; `--output-dir`; GLORYS's domain-wide files (`download_glorys.jl`) |
+ | `validation_runs` | `compare_with_validation.jl` for `ci` and `ci_variant` together |
+ | `figures` | the plotting scripts, on `ci` |
+ | `restart` | `ci`'s restart (`ci_restart`); last, as it appends to `ci`'s output |
+diff --git a/test/runtests.jl b/test/runtests.jl
+index 99c4c22..a351ed1 100644
+--- a/test/runtests.jl
++++ b/test/runtests.jl
+@@ -155,6 +155,20 @@ in_process = ("PANARCTIC_IN_PROCESS" => "true",)   # compare_with_validation.jl:
+         # Everything is there now: a second call computes nothing, and without figures stops there
+         @test julia("analysis/compare_with_validation.jl", config("ci"), "--no-figures"; env = in_process)
+     end
++    @testset "--output-dir" begin
++        # A run read from its own folder: the reports and figures go there too
++        @test julia("plotting/sea_ice.jl", config("ci"), "--output-dir", output("ci"))
++        @test isfile(joinpath(output("ci"), "sea_ice_extent_pan.png")) && isfile(joinpath(output("ci"), "sea_ice_pan.md"))
++        @test !julia("plotting/sea_ice.jl", config("ci"), "--output-dir")                               # no folder
++        @test !julia("plotting/sea_ice.jl", config("ci"), "--output-dir", joinpath(work, "no_such_run"))
++    end
++    @testset "GLORYS over the domain" begin
++        # The domain-wide files (synthetic here), one per variable and day; a second call finds them all
++        @test julia("analysis/download_glorys.jl", "--from", "2005-09-05", "--to", "2005-09-06",
++                    "--variables", "temperature,free_surface")
++        @test julia("analysis/download_glorys.jl", "--from", "2005-09-05", "--to", "2005-09-06",
++                    "--variables", "temperature,free_surface", "--dry-run")
++    end
+ end
+ 
+ "validation_runs" in groups && @testset "Validation of two runs together" begin
+diff --git a/test/unit.jl b/test/unit.jl
+index 708fee8..bd7f9ea 100644
+--- a/test/unit.jl
++++ b/test/unit.jl
+@@ -369,6 +369,12 @@ end
+ 
+     @test level_interfaces([5.0, 15.0, 25.0]) == [0.0, 10.0, 20.0, 30.0]
+ 
++    # A region cut out of GLORYS's domain-wide files: the points inside its bounds, bounds included
++    @test glorys_index_range(0.5:1:9.5, (2, 5)) == 3:5
++    @test glorys_index_range(0.5:1:9.5, (0.5, 9.5)) == 1:10
++    @test_throws ErrorException glorys_index_range(0.5:1:9.5, (20, 30))
++    @test glorys_domain_region().longitude == (-180, 180) && glorys_domain_region().latitude == (φ_south, 90)
++
+     arguments = copy(ARGS)
+     append!(ARGS, ["--from", "2005-09-05"])
+     @test command_line_option("from") == "2005-09-05"
+-- 
+2.43.0
+
