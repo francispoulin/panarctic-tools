@@ -1,0 +1,58 @@
+From 80b1f26b8e79a37c254dd3094487f683be8f93d3 Mon Sep 17 00:00:00 2001
+From: Francis Poulin <fpoulin@uwaterloo.ca>
+Date: Mon, 7 Dec 2026 20:46:24 -0500
+Subject: [PATCH] 213: plotting reads the run folder given by --output-dir
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+plotting/runs.jl: run_folder(c) — the first run's diagnostics from config.jl's
+run_diagnostics_dir, which follows --output-dir (patch 199); other runs as before.
+read_run and sea_ice.jl's sea_ice_run_file use it. Without --output-dir nothing changes.
+---
+ plotting/runs.jl    | 11 +++++++++--
+ plotting/sea_ice.jl |  3 +--
+ 2 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/plotting/runs.jl b/plotting/runs.jl
+index 8f1916c..46a5050 100644
+--- a/plotting/runs.jl
++++ b/plotting/runs.jl
+@@ -21,11 +21,18 @@ length(configs) ≤ length(run_colors) ||
+ figures = length(configs) == 1 ? figure_dir : mkpath(joinpath(paths["figure_dir"], "compare_" * join(experiments, "_")))
+ title   = join(experiments, ", ")
+ 
++# A run's diagnostics folder: for the first run config.jl's run_diagnostics_dir (which follows --output-dir), for the
++# others diagnostics_dir/<experiment>, or output_dir/<experiment> without diagnostics_dir, as config.jl
++function run_folder(c)
++    c === first(configs) && return run_diagnostics_dir
++    base = isempty(get(paths, "diagnostics_dir", "")) ? paths["output_dir"] : paths["diagnostics_dir"]
++    return joinpath(base, get(c, "experiment", ""))
++end
++
+ # A run's diagnostics file `name`_<set>.jld2 (e.g. "ocean_content"), with its dates as DateTime, its start, and its
+ # averaging window
+ function read_run(c, experiment, name, set)
+-    base = isempty(get(paths, "diagnostics_dir", "")) ? paths["output_dir"] : paths["diagnostics_dir"]   # as config.jl
+-    file = joinpath(base, get(c, "experiment", ""), "$(name)_$(lowercase(set)).jld2")
++    file = joinpath(run_folder(c), "$(name)_$(lowercase(set)).jld2")
+     isfile(file) || error("No $file: run analysis/ocean_diagnostics.jl for $experiment first")
+     d = read_entries(file)
+     return merge(d, (; dates = DateTime.(d.dates), start = DateTime(c["time"]["start_date"]),
+diff --git a/plotting/sea_ice.jl b/plotting/sea_ice.jl
+index d12d950..6db2032 100644
+--- a/plotting/sea_ice.jl
++++ b/plotting/sea_ice.jl
+@@ -25,8 +25,7 @@ include("date_ticks.jl")   # absolute dates on the time axes
+ using Printf
+ 
+ # A run's file `name`_<set>.jld2 in its diagnostics folder (as read_run), which may be missing
+-sea_ice_run_file(c, name, set) = joinpath(isempty(get(paths, "diagnostics_dir", "")) ? paths["output_dir"] : paths["diagnostics_dir"],
+-                                  get(c, "experiment", ""), "$(name)_$(lowercase(set)).jld2")
++sea_ice_run_file(c, name, set) = joinpath(run_folder(c), "$(name)_$(lowercase(set)).jld2")
+ 
+ sea_ice_mean(x) = (f = filter(isfinite, x); isempty(f) ? NaN : sum(f) / length(f))
+ 
+-- 
+2.43.0
+
