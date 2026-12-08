@@ -1,0 +1,110 @@
+From 98df6c742bcef3d9fc9a42f61506ac68ea58497f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 15:26:01 -0500
+Subject: [PATCH] 222: tests of the circulation maps
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+unit.jl: layer_overlap, grid_angle (a longitude-latitude grid: 0; i and j swapped: 90°), to_grid_directions,
+direction_agreement (same, opposite, right angles). Group validation: circulation_maps.jl stops without GLORYS's u, v
+files, then runs after download_glorys.jl fetched them (synthetic): report, data file (finite in every layer, model and
+GLORYS) and the three figures.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ test/README.md   |  2 +-
+ test/runtests.jl | 18 ++++++++++++++++++
+ test/unit.jl     | 27 +++++++++++++++++++++++++++
+ 3 files changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/test/README.md b/test/README.md
+index d734443..41a41b7 100644
+--- a/test/README.md
++++ b/test/README.md
+@@ -28,7 +28,7 @@ PANARCTIC_TESTS=unit,model julia +1.13 --project=. test/runtests.jl   # some gro
+ | `unit` | `unit.jl`, and the validation datasets' diagnostics that need no run |
+ | `model` | the main run (`ci`: 2 days, 12-hour averages), offline transports |
+ | `variant` | `ci_variant` (the same 2 days, daily averages, the other options), offline transports |
+-| `validation` | `compare_with_validation.jl` for `ci`; `--output-dir`; GLORYS's domain-wide files (`download_glorys.jl`) |
++| `validation` | `compare_with_validation.jl` for `ci`; `--output-dir`; GLORYS's domain-wide files (`download_glorys.jl`); `circulation_maps.jl` |
+ | `validation_runs` | `compare_with_validation.jl` for `ci` and `ci_variant` together |
+ | `figures` | the plotting scripts, on `ci` |
+ | `restart` | `ci`'s restart (`ci_restart`); last, as it appends to `ci`'s output |
+diff --git a/test/runtests.jl b/test/runtests.jl
+index a351ed1..8f4d0f6 100644
+--- a/test/runtests.jl
++++ b/test/runtests.jl
+@@ -169,6 +169,24 @@ in_process = ("PANARCTIC_IN_PROCESS" => "true",)   # compare_with_validation.jl:
+         @test julia("analysis/download_glorys.jl", "--from", "2005-09-05", "--to", "2005-09-06",
+                     "--variables", "temperature,free_surface", "--dry-run")
+     end
++    @testset "Mean circulation in layers" begin
++        # Stops before reading when GLORYS's u, v files are missing; runs once they are there
++        @test !julia("analysis/circulation_maps.jl", config("ci"))
++        @test julia("analysis/download_glorys.jl", "--from", "2005-09-05", "--to", "2005-09-06",
++                    "--variables", "u_velocity,v_velocity")
++        @test julia("analysis/circulation_maps.jl", config("ci"))
++        name = "circulation_2005-09-05_2005-09-06"
++        @test isfile(joinpath(output("ci"), "$name.md"))
++        jldopen(joinpath(output("ci"), "$name.jld2")) do file
++            for layer in ("surface", "atlantic", "deep"), source in ("model", "glorys")
++                u = file["layers/$layer/$source/u"]
++                @test any(isfinite, u)
++            end
++        end
++        for layer in ("surface", "atlantic", "deep")
++            @test isfile(joinpath(figures("ci"), "$(name)_$(layer).png"))
++        end
++    end
+ end
+ 
+ "validation_runs" in groups && @testset "Validation of two runs together" begin
+diff --git a/test/unit.jl b/test/unit.jl
+index bd7f9ea..d25b5b0 100644
+--- a/test/unit.jl
++++ b/test/unit.jl
+@@ -17,6 +17,7 @@ include("../diagnostics/ocean_content.jl")
+ include("../diagnostics/ts_profiles.jl")
+ include("../diagnostics/sea_ice.jl")
+ include("../diagnostics/atlantic_water.jl")
++include("../diagnostics/circulation.jl")
+ include("../validation/glorys.jl")   # level_interfaces
+ include("../validation/udash.jl")
+ include("../validation/noaa_cdr.jl")
+@@ -256,6 +257,32 @@ end
+     @test basename(free_surface_output_file) == "arctic_free_surface.jld2"
+ end
+ 
++@testset "Circulation in layers" begin
++    # A cell from 40 to 60 m: 10 m of it in 0–50 m, 10 m in 50–200 m, none below 500 m, all of it in 0–∞
++    @test layer_overlap(40, 60, 0, 50) == 10 && layer_overlap(40, 60, 50, 200) == 10
++    @test layer_overlap(40, 60, 500, Inf) == 0 && layer_overlap(40, 60, 0, Inf) == 20
++
++    # A longitude-latitude grid: i points east (inside; at the first and last columns the one-sided difference is off
++    # by a fraction of a degree, less than a cell)
++    λ = [lon for lon in -10.0:1.0:10.0, lat in 60.0:1.0:70.0]
++    φ = [lat for lon in -10.0:1.0:10.0, lat in 60.0:1.0:70.0]
++    @test all(abs(grid_angle(λ, φ, i, j)) < 1e-12 for i in 2:size(λ, 1)-1, j in axes(λ, 2))
++    @test abs(grid_angle(λ, φ, 1, 1)) < deg2rad(1)
++    # The same points with i and j swapped: i points north (90°), so j points west
++    θ = grid_angle(permutedims(λ), permutedims(φ), 5, 3)
++    @test θ ≈ π / 2
++    u, v = to_grid_directions(1.0, 0.0, θ)   # an eastward flow: along −j
++    @test abs(u) < 1e-12 && v ≈ -1
++    u, v = to_grid_directions(0.0, 2.0, θ)   # a northward flow: along +i
++    @test u ≈ 2 && abs(v) < 1e-12
++
++    # Direction agreement: the same directions (any speeds) 1, opposite −1, at right angles 0
++    a = [1.0, 2.0]
++    @test direction_agreement([1.0, 0.0], [0.0, 3.0], [2.0, 0.0], [0.0, 1.0], a) ≈ 1
++    @test direction_agreement([-1.0, 0.0], [0.0, -3.0], [2.0, 0.0], [0.0, 1.0], a) ≈ -1
++    @test abs(direction_agreement([0.0, 1.0], [1.0, 0.0], [1.0, 0.0], [0.0, 1.0], a)) < 1e-12
++end
++
+ @testset "UDASH levels" begin
+     levels = [0.0, 5, 10, 20, 50, 100]
+     # Linear between observations close enough, and the shallowest value up to the surface
+-- 
+2.43.0
+
