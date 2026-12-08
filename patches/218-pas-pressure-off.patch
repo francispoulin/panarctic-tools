@@ -1,0 +1,182 @@
+From e5925d99fc899997f34453cf893f9e0d08d824a9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 12:56:15 -0500
+Subject: [PATCH] 218: [atmosphere] pressure = false really switches the air
+ pressure off
+
+Since NumericalEarth 7e86edc (#676) the coupled model forwards the atmosphere's pressure potential to a nested
+ocean's child, whose ocean_simulation always has a BarotropicPotentialForcing, so `pressure = false` did nothing:
+every run on main's pin had JRA55's pressure on the ocean (without the inverse barometer at the open sides unless
+`inverse_barometer = true`). nested_pressure_off.jl, included when pressure = false, returns `nothing` for the nested
+model, so the child's potential stays zero. nested_pressure_fix.jl (the forwarding, before NumericalEarth had it) is
+removed. Config comments updated. Defaults unchanged (pressure = false, now meaning off).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ config.toml                             | 7 +++----
+ config_sep2005_15km_nz50.toml           | 7 +++----
+ config_smoke_test.toml                  | 7 +++----
+ config_smoke_test_glorys12_physics.toml | 7 +++----
+ config_smoke_test_nemo.toml             | 7 +++----
+ config_smoke_test_sep2005.toml          | 7 +++----
+ nested_pressure_fix.jl                  | 8 --------
+ nested_pressure_off.jl                  | 7 +++++++
+ panarctic.jl                            | 5 +++--
+ 9 files changed, 28 insertions(+), 34 deletions(-)
+ delete mode 100644 nested_pressure_fix.jl
+ create mode 100644 nested_pressure_off.jl
+
+diff --git a/config.toml b/config.toml
+index e614adf..5d151be 100644
+--- a/config.toml
++++ b/config.toml
+@@ -34,10 +34,9 @@ dt_minutes = 10           # time step
+ 
+ [atmosphere]
+ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
+-pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
+-                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
+-                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
+-                           # physics. Main has had no pressure on the ocean since #43.
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+ inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+                            # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+                            # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+diff --git a/config_sep2005_15km_nz50.toml b/config_sep2005_15km_nz50.toml
+index cd45e62..5de58cc 100644
+--- a/config_sep2005_15km_nz50.toml
++++ b/config_sep2005_15km_nz50.toml
+@@ -24,10 +24,9 @@ dt_minutes = 10           # time step
+ 
+ [atmosphere]
+ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
+-pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
+-                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
+-                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
+-                           # physics. Main has had no pressure on the ocean since #43.
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+ inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+                            # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+                            # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+diff --git a/config_smoke_test.toml b/config_smoke_test.toml
+index 35af96c..73ed896 100644
+--- a/config_smoke_test.toml
++++ b/config_smoke_test.toml
+@@ -25,10 +25,9 @@ dt_minutes = 10           # time step
+ 
+ [atmosphere]
+ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
+-pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
+-                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
+-                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
+-                           # physics. Main has had no pressure on the ocean since #43.
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+ inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+                            # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+                            # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+diff --git a/config_smoke_test_glorys12_physics.toml b/config_smoke_test_glorys12_physics.toml
+index 11334a0..8c23b7a 100644
+--- a/config_smoke_test_glorys12_physics.toml
++++ b/config_smoke_test_glorys12_physics.toml
+@@ -39,10 +39,9 @@ dt_minutes = 10           # time step
+ 
+ [atmosphere]
+ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
+-pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
+-                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
+-                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
+-                           # physics. Main has had no pressure on the ocean since #43.
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+ inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+                            # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+                            # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+diff --git a/config_smoke_test_nemo.toml b/config_smoke_test_nemo.toml
+index 5fc5ce0..799ff74 100644
+--- a/config_smoke_test_nemo.toml
++++ b/config_smoke_test_nemo.toml
+@@ -24,10 +24,9 @@ dt_minutes = 10           # time step
+ 
+ [atmosphere]
+ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
+-pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
+-                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
+-                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
+-                           # physics. Main has had no pressure on the ocean since #43.
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+ inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+                            # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+                            # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+diff --git a/config_smoke_test_sep2005.toml b/config_smoke_test_sep2005.toml
+index 91a05b6..389a1d2 100644
+--- a/config_smoke_test_sep2005.toml
++++ b/config_smoke_test_sep2005.toml
+@@ -24,10 +24,9 @@ dt_minutes = 10           # time step
+ 
+ [atmosphere]
+ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
+-pressure = false           # true: JRA55's sea-level pressure acts on the ocean (nested_pressure_fix.jl). Off for now: with it,
+-                           # Fram Strait drifts far from GLORYS (1–5 Jan 1993, 15 km: day 4 −12.4 Sv, GLORYS −2.1, −5.6
+-                           # without pressure; the same at 100 km), which looks like an error in the pressure path, not
+-                           # physics. Main has had no pressure on the ocean since #43.
++pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+ inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+                            # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+                            # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+diff --git a/nested_pressure_fix.jl b/nested_pressure_fix.jl
+deleted file mode 100644
+index 879baf3..0000000
+--- a/nested_pressure_fix.jl
++++ /dev/null
+@@ -1,8 +0,0 @@
+-# Workaround for NumericalEarth #676 (nested_ocean_model): the coupled model applies the atmosphere's pressure to the
+-# ocean through `forcing_barotropic_potential(coupled_model.ocean)`, which has no method for a NestedModel, so it falls
+-# back to `nothing` and the pressure is never applied to a nested ocean. The child's barotropic potential then stays
+-# zero, and so does #676's inverse-barometer sea level (`inverse_barometer = true` changes nothing). Forward the call
+-# to the child, which holds the pressure forcing. To be fixed in #676; remove this file then.
+-
+-NumericalEarth.Oceans.forcing_barotropic_potential(model::NumericalEarth.NestedModels.NestedModel) =
+-    NumericalEarth.Oceans.forcing_barotropic_potential(model.child)
+diff --git a/nested_pressure_off.jl b/nested_pressure_off.jl
+new file mode 100644
+index 0000000..7327b8f
+--- /dev/null
++++ b/nested_pressure_off.jl
+@@ -0,0 +1,7 @@
++# [atmosphere] pressure = false: no air pressure on the nested ocean. NumericalEarth's coupled model hands the
++# atmosphere's sea-level pressure to the ocean through `forcing_barotropic_potential`, and since NumericalEarth 7e86edc
++# (#676) a nested ocean forwards it to its child, whose ocean_simulation always has a BarotropicPotentialForcing. So the
++# pressure acts unless this method returns `nothing`, which leaves the child's potential at zero. Julia warns that the
++# method is overwritten; that is expected.
++
++NumericalEarth.Oceans.forcing_barotropic_potential(model::NumericalEarth.NestedModels.NestedModel) = nothing
+diff --git a/panarctic.jl b/panarctic.jl
+index 57a4f15..35a1475 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -4,8 +4,9 @@
+ 
+ include("setup.jl")
+ include("jra55_read_fix.jl")
+-# The atmospheric pressure on the nested ocean ([atmosphere] pressure, off by default; see config.toml)
+-get(config["atmosphere"], "pressure", false) && include("nested_pressure_fix.jl")
++# The atmospheric pressure on the nested ocean ([atmosphere] pressure, off by default; see config.toml). NumericalEarth
++# applies it to a nested ocean by itself, so switching it off needs nested_pressure_off.jl
++get(config["atmosphere"], "pressure", false) || include("nested_pressure_off.jl")
+ 
+ # The bottom jets of partial cells (Oceananigans issue #6532) are fixed in Oceananigans itself since #6538 (on its main,
+ # pinned in Project.toml); the run-time override of #6533 (partial_cell_fix.jl) is gone with it.
+-- 
+2.43.0
+
