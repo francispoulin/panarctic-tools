@@ -1,0 +1,53 @@
+From 1fc638c0252d659be9f7c6c3c7a634754f0345e4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 05:48:53 -0500
+Subject: [PATCH] =?UTF-8?q?=CE=BA=E1=B5=89=E1=B5=9B=E1=B5=88=20=3D=200=20s?=
+ =?UTF-8?q?witches=20enhanced=20diffusion=20off?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Where N² < 0 the tracer diffusivity was set to κᵉᵛᵈ even when κᵉᵛᵈ = 0, zeroing the background and TKE
+diffusivity there. Now κᵉᵛᵈ replaces κᶜ only when κᵉᵛᵈ > 0 (as NEMO's zdfevd when ln_zdfevd is on).
+Unchanged for the default κᵉᵛᵈ = 100.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../gradient_limited_mixing_length.jl                      | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/TurbulenceClosures/turbulence_closure_implementations/TKEBasedVerticalDiffusivities/gradient_limited_mixing_length.jl b/src/TurbulenceClosures/turbulence_closure_implementations/TKEBasedVerticalDiffusivities/gradient_limited_mixing_length.jl
+index e97b928..fb60f44 100644
+--- a/src/TurbulenceClosures/turbulence_closure_implementations/TKEBasedVerticalDiffusivities/gradient_limited_mixing_length.jl
++++ b/src/TurbulenceClosures/turbulence_closure_implementations/TKEBasedVerticalDiffusivities/gradient_limited_mixing_length.jl
+@@ -37,7 +37,7 @@ The viscosity and diffusivities are
+     ν = max(Cᵏ ℓ √e, νᵇ),   κᵉ = ν,   κᶜ = max(Pr⁻¹ max(Cᵏ ℓ √e, κᵇ), κᵇ),
+ 
+ with `Pr⁻¹` from the `stability_function`. Where `N² < 0`, `κᶜ = κᵉᵛᵈ` and `ν ≥ νᵉᵛᵈ`
+-(NEMO's enhanced vertical diffusion of convecting water).
++(NEMO's enhanced vertical diffusion of convecting water; `κᵉᵛᵈ = 0` switches it off).
+ 
+ The defaults are NEMO's reference values. NEMO 3.1 fixes the surface length at 0.4 m
+ (`Cᴿ = 0`, `ℓ₀ᵐⁱⁿ = 0.4`) and uses `ℓᵐⁱⁿ = 0.1`.
+@@ -56,7 +56,7 @@ Base.@kwdef struct GradientLimitedMixingLength{FT, S}
+     ℓ₀ᵐⁱⁿ              :: FT = 0.01                      # Minimum mixing length at the surface
+     νᵇ                 :: FT = 1.2e-4                    # Background viscosity
+     κᵇ                 :: FT = 1.2e-5                    # Background tracer diffusivity
+-    κᵉᵛᵈ               :: FT = 100.0                     # Tracer diffusivity where N² < 0
++    κᵉᵛᵈ               :: FT = 100.0                     # Tracer diffusivity where N² < 0 (0: off)
+     νᵉᵛᵈ               :: FT = 0.0                       # Minimum viscosity where N² < 0
+     stability_function :: S  = CriticalRichardsonStabilityFunction() # Inverse Prandtl number as a function of Ri
+ end
+@@ -296,7 +296,8 @@ end
+     Pr⁻¹ = inverse_prandtl_numberᶜᶜᶠ(i, j, k, grid, mixing_length.stability_function, velocities, tracers, buoyancy)
+     κc = max(Pr⁻¹ * max(K, κᵇ), κᵇ)
+     unstable = unstable_columnᶜᶜᶠ(i, j, k, grid, buoyancy, tracers)
+-    κc = ifelse(unstable, mixing_length.κᵉᵛᵈ, κc)
++    κᵉᵛᵈ = mixing_length.κᵉᵛᵈ
++    κc = ifelse(unstable & (κᵉᵛᵈ > 0), κᵉᵛᵈ, κc)
+     κc★ = min(κc, closure.maximum_tracer_diffusivity)
+     FT = eltype(grid)
+     return FT(κc★)
+-- 
+2.43.0
+

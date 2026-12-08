@@ -1,0 +1,166 @@
+From eba7341e5323cf2bfb623fbc62bdd9576cb0ed70 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 05:48:36 -0500
+Subject: [PATCH] =?UTF-8?q?214:=20PR=20#65=20review:=20vertical=5Fmixing?=
+ =?UTF-8?q?=5Fclosure,=20=CE=BA=E1=B5=89=E1=B5=9B=E1=B5=88=20=3D=200=20off?=
+ =?UTF-8?q?,=20albedo=20on=20the=20exposed=20surface=20temperature?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- [ocean] closure is renamed [ocean] vertical_mixing_closure (Nora: room for GM/Redi etc.); a config still using
+  `closure` stops with an error rather than silently falling back to CATKE.
+- NEMO TKE: where N² < 0 the tracer diffusivity is replaced by κᵉᵛᵈ only when κᵉᵛᵈ > 0, so
+  nemo_convective_diffusivity = 0 switches enhanced diffusion off as documented (before: κ = 0 in unstable cells).
+  With the default 100 m²/s, unchanged.
+- CCSM3 albedo (albedo = "ccsm3"): the snow's top surface temperature, not the ice's (which with snow is the snow–ice
+  interface), as NumericalEarth's one_degree_simulation does. Changes runs with albedo = "ccsm3" where there is snow.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ README.md                               |  2 +-
+ config.toml                             |  4 ++--
+ config_smoke_test_glorys12_physics.toml |  6 +++---
+ config_smoke_test_nemo.toml             |  8 ++++----
+ nemo_tke_presets.jl                     |  2 +-
+ nemo_tke_vertical_diffusivity.jl        |  3 ++-
+ panarctic.jl                            | 15 +++++++++++----
+ 7 files changed, 24 insertions(+), 16 deletions(-)
+
+diff --git a/README.md b/README.md
+index 2163306..118786f 100644
+--- a/README.md
++++ b/README.md
+@@ -39,7 +39,7 @@ The first run is slow: it downloads the data and fills gaps in GLORYS (cached af
+ 
+ The ocean and sea ice are nested in GLORYS with NumericalEarth's `nested_ocean_simulation` and `nested_sea_ice_simulation` ([NumericalEarth.jl#676](https://github.com/NumericalEarth/NumericalEarth.jl/pull/676), not yet released; `Project.toml` pins its branch). They read GLORYS along the open Atlantic and Pacific edges, set the open boundary conditions, and start the run from GLORYS on `start_date`.
+ 
+-Vertical mixing is CATKE by default. `[ocean] closure = "NEMO"` uses NEMO's TKE scheme instead, as GLORYS12 runs it (`nemo_parameters = "glorys12"`): [`nemo_tke_vertical_diffusivity.jl`](nemo_tke_vertical_diffusivity.jl), loaded into Oceananigans at run time until [Oceananigans.jl#6619](https://github.com/CliMA/Oceananigans.jl/pull/6619), which proposes the same closure under the same names (`GradientLimitedMixingLength`, `CriticalRichardsonStabilityFunction`, `FixedSurfaceTKEEquation`), is released, with its parameter sets in [`nemo_tke_presets.jl`](nemo_tke_presets.jl). `config_smoke_test_nemo.toml` is the smoke test with it.
++Vertical mixing is CATKE by default. `[ocean] vertical_mixing_closure = "NEMO"` uses NEMO's TKE scheme instead, as GLORYS12 runs it (`nemo_parameters = "glorys12"`): [`nemo_tke_vertical_diffusivity.jl`](nemo_tke_vertical_diffusivity.jl), loaded into Oceananigans at run time until [Oceananigans.jl#6619](https://github.com/CliMA/Oceananigans.jl/pull/6619), which proposes the same closure under the same names (`GradientLimitedMixingLength`, `CriticalRichardsonStabilityFunction`, `FixedSurfaceTKEEquation`), is released, with its parameter sets in [`nemo_tke_presets.jl`](nemo_tke_presets.jl). `config_smoke_test_nemo.toml` is the smoke test with it.
+ 
+ The turbulent air–sea and air–ice fluxes are NumericalEarth's (Monin–Obukhov similarity) by default; `[ocean] air_sea_fluxes = "core"` and `[sea_ice] air_ice_fluxes = "core"` use the CORE bulk formulae of Large & Yeager instead, as GLORYS12 and OMIP-2 do (see `panarctic.jl`).
+ 
+diff --git a/config.toml b/config.toml
+index d0d43be..227a41a 100644
+--- a/config.toml
++++ b/config.toml
+@@ -17,8 +17,8 @@ bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETO
+ bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
+ 
+ [ocean]
+-closure = "CATKE"   # vertical mixing: "CATKE" or "NEMO" (NEMO's TKE scheme, as in GLORYS12; see panarctic.jl for its options)
+-# nemo_parameters = "glorys12"   # with closure = "NEMO": "reference" (the default, NEMO 3.6–4.x namelist) or "glorys12"
++vertical_mixing_closure = "CATKE"   # vertical mixing: "CATKE" or "NEMO" (NEMO's TKE scheme, as in GLORYS12; see panarctic.jl for its options)
++# nemo_parameters = "glorys12"   # with vertical_mixing_closure = "NEMO": "reference" (the default, NEMO 3.6–4.x namelist) or "glorys12"
+ air_sea_fluxes = "similarity"   # turbulent air–sea fluxes: "similarity" (NumericalEarth's) or "core" (Large & Yeager, as GLORYS12)
+ 
+ [sea_ice]
+diff --git a/config_smoke_test_glorys12_physics.toml b/config_smoke_test_glorys12_physics.toml
+index 0381253..5a34ef5 100644
+--- a/config_smoke_test_glorys12_physics.toml
++++ b/config_smoke_test_glorys12_physics.toml
+@@ -15,9 +15,9 @@ bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETO
+ bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
+ 
+ [ocean]
+-closure         = "NEMO"       # NEMO's TKE scheme, with
+-nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
+-air_sea_fluxes  = "core"       # CORE bulk formulae (Large & Yeager) over open water
++vertical_mixing_closure = "NEMO"       # NEMO's TKE scheme, with
++nemo_parameters         = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++air_sea_fluxes          = "core"       # CORE bulk formulae (Large & Yeager) over open water
+ 
+ [sea_ice]
+ air_ice_fluxes             = "core"     # constant transfer coefficients over sea ice (1.63e-3)
+diff --git a/config_smoke_test_nemo.toml b/config_smoke_test_nemo.toml
+index 4b713d5..3c6d3b6 100644
+--- a/config_smoke_test_nemo.toml
++++ b/config_smoke_test_nemo.toml
+@@ -1,5 +1,5 @@
+-# Smoke test of [ocean] closure = "NEMO": config_smoke_test.toml (~100 km grid, four days) with NEMO's TKE scheme and
+-# GLORYS12's parameters instead of CATKE; the only change is [ocean] and the experiment name.
++# Smoke test of [ocean] vertical_mixing_closure = "NEMO": config_smoke_test.toml (~100 km grid, four days) with NEMO's
++# TKE scheme and GLORYS12's parameters instead of CATKE; the only change is [ocean] and the experiment name.
+ #
+ # Run with:  julia +1.13 --project=. panarctic.jl config_smoke_test_nemo.toml
+ 
+@@ -14,8 +14,8 @@ bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETO
+ bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
+ 
+ [ocean]
+-closure         = "NEMO"       # NEMO's TKE scheme instead of CATKE
+-nemo_parameters = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
++vertical_mixing_closure = "NEMO"       # NEMO's TKE scheme instead of CATKE
++nemo_parameters         = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults
+ 
+ [time]
+ start_date = 1993-01-01   # initial condition (GLORYS); the run starts at 00:00 on this date
+diff --git a/nemo_tke_presets.jl b/nemo_tke_presets.jl
+index 1937ea9..00c7ed4 100644
+--- a/nemo_tke_presets.jl
++++ b/nemo_tke_presets.jl
+@@ -1,4 +1,4 @@
+-# Parameter sets for NEMO's TKE scheme ([ocean] closure = "NEMO", [ocean] nemo_parameters in the config), used by
++# Parameter sets for NEMO's TKE scheme ([ocean] vertical_mixing_closure = "NEMO", [ocean] nemo_parameters in the config), used by
+ # panarctic.jl. Each gives the keyword arguments of GradientLimitedMixingLength, CriticalRichardsonStabilityFunction and
+ # FixedSurfaceTKEEquation and the minimum TKE.
+ #
+diff --git a/nemo_tke_vertical_diffusivity.jl b/nemo_tke_vertical_diffusivity.jl
+index f7c87f4..31bf4ee 100644
+--- a/nemo_tke_vertical_diffusivity.jl
++++ b/nemo_tke_vertical_diffusivity.jl
+@@ -311,7 +311,8 @@ end
+     Pr⁻¹ = max(1 / stability_function.Prᵐᵃˣ, Riᶜ / max(Riᶜ, Ri))
+     κc = max(Pr⁻¹ * max(K, κᵇ), κᵇ)
+     unstable = nemo_unstable(i, j, k, grid, buoyancy, tracers)
+-    κc = ifelse(unstable, mixing_length.κᵉᵛᵈ, κc)
++    κᵉᵛᵈ = mixing_length.κᵉᵛᵈ
++    κc = ifelse(unstable & (κᵉᵛᵈ > 0), κᵉᵛᵈ, κc)   # replaced, as NEMO's zdfevd; κᵉᵛᵈ = 0: off
+     κc★ = min(κc, closure.maximum_tracer_diffusivity)
+     FT = eltype(grid)
+     return FT(κc★)
+diff --git a/panarctic.jl b/panarctic.jl
+index b8f865c..eacb0bf 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -46,7 +46,7 @@ using NumericalEarth.EarthSystemModels.InterfaceComputations: LargeYeagerTransfe
+ 
+ bc = config["boundaries"]
+ 
+-# Vertical mixing ([ocean] closure): "CATKE" (the default) or "NEMO", the base scheme of NEMO's TKE closure (zdftke.F90;
++# Vertical mixing ([ocean] vertical_mixing_closure): "CATKE" (the default) or "NEMO", the base scheme of NEMO's TKE closure (zdftke.F90;
+ # no Langmuir or TKE-penetration terms, which NEMO switches off under sea ice), as GLORYS12 runs it. The closure is in
+ # nemo_tke_vertical_diffusivity.jl, its parameter sets in nemo_tke_presets.jl. With "NEMO":
+ #   nemo_parameters = "reference"       "reference" (NEMO 3.6–4.x reference namelist) or "glorys12" (the defaults of the
+@@ -56,8 +56,11 @@ bc = config["boundaries"]
+ #   nemo_convective_diffusivity = 100   tracer diffusivity (m²/s) where N² < 0 (rn_evd; 0 = off)
+ ocean_settings = get(config, "ocean", Dict{String, Any}())
+ sea_ice_settings = get(config, "sea_ice", Dict{String, Any}())
+-closure_name = get(ocean_settings, "closure", "CATKE")
+-closure_name in ("CATKE", "NEMO") || error("[ocean] closure must be \"CATKE\" or \"NEMO\", not \"$closure_name\"")
++haskey(ocean_settings, "closure") &&
++    error("[ocean] closure is now [ocean] vertical_mixing_closure (other closures, e.g. GM/Redi, may come later)")
++closure_name = get(ocean_settings, "vertical_mixing_closure", "CATKE")
++closure_name in ("CATKE", "NEMO") ||
++    error("[ocean] vertical_mixing_closure must be \"CATKE\" or \"NEMO\", not \"$closure_name\"")
+ closure_name == "NEMO" && include("nemo_tke_presets.jl")   # on its own line: loads the closure into Oceananigans first
+ closure = if closure_name == "CATKE"
+     CATKEVerticalDiffusivity()
+@@ -205,9 +208,13 @@ else
+ end
+ 
+ atmosphere    = JRA55PrescribedAtmosphere(arch; jra55..., dir_kw...)
++# The CCSM3 albedo needs the exposed surface temperature: the snow's top surface (also the ice's where there is no snow).
++# With snow, the ice's top_surface_temperature is the snow–ice interface (as in NumericalEarth's one_degree_simulation).
++exposed_surface_temperature = isnothing(sea_ice.model.snow_thermodynamics) ?
++    sea_ice.model.ice_thermodynamics.top_surface_temperature : sea_ice.model.snow_thermodynamics.top_surface_temperature
+ radiation_kw  = albedo == "constant" ? (;) :
+     (; sea_ice_surface = SurfaceRadiationProperties(SeaIceAlbedo(sea_ice.model.ice_thickness, sea_ice.model.snow_thickness,
+-                                                                 sea_ice.model.ice_thermodynamics.top_surface_temperature), 1.0))
++                                                                 exposed_surface_temperature), 1.0))
+ radiation     = JRA55PrescribedRadiation(arch; jra55..., dir_kw..., radiation_kw...)
+ land          = JRA55PrescribedLand(child.grid; jra55..., dir_kw...)
+ 
+-- 
+2.43.0
+
