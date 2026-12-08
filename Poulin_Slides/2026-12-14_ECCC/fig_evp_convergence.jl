@@ -15,12 +15,12 @@ set_theme!(slide_theme())
 
 const evp_substeps = [150, 300, 600]
 const evp_floor    = 0.05   # % : below the report's rounding
-const evp_regions  = [  # name, RMS Δu / mean speed (%) at 150, 300, 600, colour, line width
-    ("Canadian Archipelago", [7.1, 1.2, 0.1], "#D55E00", 5),
-    ("Beaufort Gyre",        [1.4, 0.4, 0.1], "#0072B2", 3),
-    ("Whole domain",         [1.0, 0.2, 0.0], ink,       3),
-    ("Central Arctic",       [0.4, 0.1, 0.0], "#009E73", 3),
-    ("Greenland Sea",        [0.1, 0.0, 0.0], "#E69F00", 3),
+const evp_regions  = [  # name, RMS Δu / mean speed (%) at 150, 300, 600, colour, marker, line width
+    ("Canadian Archipelago", [7.1, 1.2, 0.1], "#D55E00", :rect,      5),
+    ("Beaufort Gyre",        [1.4, 0.4, 0.1], "#0072B2", :diamond,   3),
+    ("Whole domain",         [1.0, 0.2, 0.0], ink,       :circle,    3),
+    ("Central Arctic",       [0.4, 0.1, 0.0], "#009E73", :utriangle, 3),
+    ("Greenland Sea",        [0.1, 0.0, 0.0], "#E69F00", :dtriangle, 3),
 ]
 
 fig = Figure(size = slide_size)
@@ -30,25 +30,31 @@ ax = Axis(fig[1, 1]; xscale = log10, yscale = log10,
           xlabel = "EVP substeps per ice time step",
           ylabel = "RMS error of ice velocity (% of mean speed)",
           title = "Ice velocity converges with substeps, slowest in the Archipelago")
-xlims!(ax, 85, 1400)
+xlims!(ax, 50, 1400)
 ylims!(ax, 0.035, 12)
 
-vlines!(ax, [100]; color = glorys_c, linestyle = :dash, linewidth = 2)
+lines!(ax, [100, 100], [0.035, 0.075]; color = glorys_c, linestyle = :dash, linewidth = 2)   # short: clear of the labels
 text!(ax, 103, 0.038; text = "NEMO SI3\nreference", color = glorys_c, align = (:left, :bottom), fontsize = 20)
 vlines!(ax, [150]; color = ink, linestyle = :dot, linewidth = 2)
 text!(ax, 155, 0.038; text = "our\nhindcasts", color = ink, align = (:left, :bottom), fontsize = 20)
 hlines!(ax, [1]; color = (:black, 0.25), linewidth = 1.5)
 
-for (name, values, color, width) in evp_regions
+# Each line labelled at its left end (no legend to match colours against), each region with its own marker
+for (name, values, color, marker, width) in evp_regions
     below = values .< evp_floor
     shown = max.(values, evp_floor)
-    lines!(ax, evp_substeps, shown; color, linewidth = width, label = name)
-    scatter!(ax, evp_substeps[.!below], shown[.!below]; color, markersize = 14 + 2width)
-    any(below) && scatter!(ax, evp_substeps[below], shown[below]; color = :white, strokecolor = color,
-                           strokewidth = 3, markersize = 14 + 2width)
+    lines!(ax, evp_substeps, shown; color, linewidth = width)
+    scatter!(ax, evp_substeps[.!below], shown[.!below]; color, marker, markersize = 16 + 2width)
+    any(below) && scatter!(ax, evp_substeps[below], shown[below]; color = :white, strokecolor = color, marker,
+                           strokewidth = 3, markersize = 16 + 2width)
+end
+# Labels left of the 150 points, nudged apart where the values are close (Whole domain 1.0, Beaufort 1.4)
+for (name, values, color, marker, width) in evp_regions
+    y = name == "Beaufort Gyre" ? 1.55 : name == "Whole domain" ? 0.9 : values[1]
+    text!(ax, 142, y; text = name, color, align = (:right, :center), fontsize = 21,
+          font = width > 3 ? :bold : :regular)
 end
 
-axislegend(ax; position = :rt)
 Label(fig[2, 1], "2-day runs from GLORYS on 1 Dec 2005, 15 km; difference from 1200 substeps over ice-covered cells " *
                  "(concentration > 15 %), adaptive EVP (ClimaSeaIce)"; fontsize = 18, color = glorys_c)
 

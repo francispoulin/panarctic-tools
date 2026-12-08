@@ -191,6 +191,9 @@ const tsub_c    = "#000000"
 # One colour per grid spacing (Okabe–Ito), the same in every figure
 const spacing_colors = Dict(15.0 => "#0072B2", 10.0 => "#009E73", 7.5 => "#E69F00", 5.0 => "#D55E00", 4.0 => "#CC79A7")
 spacing_color(Δ) = get(spacing_colors, Float64(Δ), "#56B4E9")
+# and one marker per grid spacing, so the runs are told apart without colour too (colour-blind readers, grey prints)
+const spacing_markers = Dict(15.0 => :circle, 10.0 => :rect, 7.5 => :utriangle, 5.0 => :diamond, 4.0 => :star5)
+spacing_marker(Δ) = get(spacing_markers, Float64(Δ), :xcross)
 
 slide_theme() = Theme(fontsize = 24,
                       Axis = (xgridvisible = false, ygridcolor = (:black, 0.08), topspinevisible = false,
