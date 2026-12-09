@@ -1,0 +1,39 @@
+From fd1d209de505e1f4683ad123e064476c8ea9c158 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 23:07:00 -0500
+Subject: [PATCH] =?UTF-8?q?234:=20evp=5Fconvergence.jl:=20cell=20centres?=
+ =?UTF-8?q?=20by=20=CE=BBnode/=CF=86node=20(the=20two-cell=20offset=20of?=
+ =?UTF-8?q?=20230)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The regions (Beaufort Gyre, Archipelago, …) were chosen with λnodes/φnodes, two cells off on our grid. For
+fjp/test-098 (panarctic-098), where 128 put the script.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/evp_convergence.jl | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/analysis/evp_convergence.jl b/analysis/evp_convergence.jl
+index 730db41..78b4082 100644
+--- a/analysis/evp_convergence.jl
++++ b/analysis/evp_convergence.jl
+@@ -33,8 +33,11 @@ ug = grid.underlying_grid
+ bottom_height = grid.immersed_boundary.bottom_height
+ H = [max(-Float64(bottom_height[i, j, 1]), 0.0) for i in 1:Nx, j in 1:Ny]
+ ocean = H .> 0
+-λ = mod.(Array(λnodes(ug, Center(), Center(), Center())) .+ 180, 360) .- 180
+-φ = Array(φnodes(ug, Center(), Center(), Center()))
++# Cell centres by λnode/φnode, not λnodes/φnodes: on an OrthogonalSphericalShellGrid λnodes(grid, C, C, C)[i, j] is
++# cell (i-2, j-2) (coordinate arrays with halo H+2, sliced with H; found 8 Dec 2026, patch 230).
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
++λ = mod.([λnode(i, j, 1, ug, Center(), Center(), Center()) for i in 1:size(ug, 1), j in 1:size(ug, 2)] .+ 180, 360) .- 180
++φ = [φnode(i, j, 1, ug, Center(), Center(), Center()) for i in 1:size(ug, 1), j in 1:size(ug, 2)]
+ 
+ regions = [("Whole domain",     (λ, φ, H) -> true),
+            ("Beaufort Gyre",    (λ, φ, H) -> 70.5 ≤ φ ≤ 80.5 && -170 ≤ λ ≤ -130 && H > 300),
+-- 
+2.43.0
+
