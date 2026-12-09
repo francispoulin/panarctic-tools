@@ -1,0 +1,102 @@
+From 19480cbb970114a1adc64dfea10dede6a3ec35d8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 08:56:04 -0500
+Subject: [PATCH] --output-dir also overrides diagnostics_dir; comparisons stay
+ in figure_dir
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With --output-dir, the run's derived diagnostics (run_diagnostics_dir) are read from and written to that folder even
+when [paths] diagnostics_dir is set, so everything about a run is in one folder as the option promises (before, they
+stayed in diagnostics_dir/<experiment> while the figures went to the run folder). The comment in plotting/runs.jl said
+so already; now it is true. Figures comparing several runs still go to figure_dir/compare_…: said in config.jl and
+plotting/runs.jl. Test: with diagnostics_dir set to an empty folder, plotting/sea_ice.jl --output-dir still reads the
+run's diagnostics from the run folder.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ config.jl        |  9 ++++++---
+ plotting/runs.jl |  8 +++++---
+ test/runtests.jl | 12 ++++++++++++
+ 3 files changed, 23 insertions(+), 6 deletions(-)
+
+diff --git a/config.jl b/config.jl
+index 20e1451..a3c619b 100644
+--- a/config.jl
++++ b/config.jl
+@@ -24,7 +24,9 @@ experiment = get(config, "experiment", "")   # "" (or no setting): directly in o
+ 
+ # Optional `--output-dir <folder>` after the config (analysis and plotting scripts): read the run from that folder
+ # directly, for example ../panarctic-ne-glorys/output/caa_10km_nemo_core, instead of output_dir/<experiment>, and write
+-# the reports and figures there too, so everything about a run is in one folder (no links needed). Without it, as before.
++# the reports, figures and derived diagnostics there too (also when diagnostics_dir is set), so everything about a run
++# is in one folder (no links needed). Without it, as before. Figures comparing several runs (plotting/runs.jl) still go
++# to figure_dir/compare_<experiment>_…: they belong to no single run.
+ config_output_option = findfirst(==("--output-dir"), ARGS)
+ if isnothing(config_output_option)
+     output_dir = mkpath(joinpath(paths["output_dir"], experiment))   # model output
+@@ -47,8 +49,9 @@ checkpoint_prefix   = "arctic_checkpoint"   # checkpoints in output_dir, written
+ transport_output_file         = joinpath(output_dir, "arctic_transports.jld2")           # online, by panarctic.jl
+ offline_transport_output_file = joinpath(output_dir, "arctic_transports_offline.jld2")   # by analysis/transports.jl
+ 
+-# Derived diagnostics of the run, small and worth keeping: in diagnostics_dir/<experiment> if set, else in output_dir
+-run_diagnostics_dir = isempty(get(paths, "diagnostics_dir", "")) ? output_dir :
++# Derived diagnostics of the run, small and worth keeping: in diagnostics_dir/<experiment> if set, else in output_dir;
++# with --output-dir always in that folder
++run_diagnostics_dir = !isnothing(config_output_option) || isempty(get(paths, "diagnostics_dir", "")) ? output_dir :
+                       mkpath(joinpath(paths["diagnostics_dir"], experiment))
+ 
+ # by analysis/ocean_diagnostics.jl, for a region set (regions.jl)
+diff --git a/plotting/runs.jl b/plotting/runs.jl
+index 46a5050..36c1fd3 100644
+--- a/plotting/runs.jl
++++ b/plotting/runs.jl
+@@ -1,7 +1,8 @@
+ # The runs of a plotting script of the regional diagnostics (plotting/ocean_content.jl, plotting/ts_profiles.jl): every
+ # config file on the command line, their colours (--colors red,royalblue: Makie's colour names or hex like "#1f77b4", in
+ # the order of the config files; otherwise a palette apart from WOA23's colours) and the figure folder (the run's own, or for several runs a folder
+-# compare_<experiment>_<experiment>... in the figure folder). The runs are told apart by their experiment names.
++# compare_<experiment>_<experiment>... in figure_dir, also with --output-dir: a comparison belongs to no single run).
++# The runs are told apart by their experiment names.
+ 
+ include("../config.jl")
+ include("../validation_config.jl")
+@@ -21,8 +22,9 @@ length(configs) ≤ length(run_colors) ||
+ figures = length(configs) == 1 ? figure_dir : mkpath(joinpath(paths["figure_dir"], "compare_" * join(experiments, "_")))
+ title   = join(experiments, ", ")
+ 
+-# A run's diagnostics folder: for the first run config.jl's run_diagnostics_dir (which follows --output-dir), for the
+-# others diagnostics_dir/<experiment>, or output_dir/<experiment> without diagnostics_dir, as config.jl
++# A run's diagnostics folder: for the first run config.jl's run_diagnostics_dir (the --output-dir folder if given, whether
++# or not diagnostics_dir is set), for the others diagnostics_dir/<experiment>, or output_dir/<experiment> without
++# diagnostics_dir, as config.jl
+ function run_folder(c)
+     c === first(configs) && return run_diagnostics_dir
+     base = isempty(get(paths, "diagnostics_dir", "")) ? paths["output_dir"] : paths["diagnostics_dir"]
+diff --git a/test/runtests.jl b/test/runtests.jl
+index a351ed1..ce0633c 100644
+--- a/test/runtests.jl
++++ b/test/runtests.jl
+@@ -161,6 +161,18 @@ in_process = ("PANARCTIC_IN_PROCESS" => "true",)   # compare_with_validation.jl:
+         @test isfile(joinpath(output("ci"), "sea_ice_extent_pan.png")) && isfile(joinpath(output("ci"), "sea_ice_pan.md"))
+         @test !julia("plotting/sea_ice.jl", config("ci"), "--output-dir")                               # no folder
+         @test !julia("plotting/sea_ice.jl", config("ci"), "--output-dir", joinpath(work, "no_such_run"))
++        # With diagnostics_dir set, --output-dir still reads the run's diagnostics from its own folder (no file is in
++        # diagnostics_dir/ci, so reading from there would fail)
++        paths_with_diagnostics = joinpath(work, "paths_with_diagnostics.toml")
++        open(paths_with_diagnostics, "w") do io
++            paths = TOML.parsefile(ENV["PANARCTIC_PATHS"])
++            paths["paths"]["diagnostics_dir"] = joinpath(work, "diagnostics_elsewhere")
++            TOML.print(io, paths)
++        end
++        rm(joinpath(output("ci"), "sea_ice_pan.md"); force = true)
++        @test julia("plotting/sea_ice.jl", config("ci"), "--output-dir", output("ci");
++                    env = ("PANARCTIC_PATHS" => paths_with_diagnostics,))
++        @test isfile(joinpath(output("ci"), "sea_ice_pan.md"))
+     end
+     @testset "GLORYS over the domain" begin
+         # The domain-wide files (synthetic here), one per variable and day; a second call finds them all
+-- 
+2.43.0
+
