@@ -1,0 +1,46 @@
+From 576e81dd45e6d6227a12f96ccffe95f295001508 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 17:31:45 -0500
+Subject: [PATCH] =?UTF-8?q?245:=20arctic=5Fbudget.jl=20and=20ice=5Fdrift.j?=
+ =?UTF-8?q?l:=20include=20domain.jl=20(=CF=86=5Fsouth)=20for=20GLORYS's=20?=
+ =?UTF-8?q?domain-wide=20files?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Both read GLORYS through glorys_domain_region(), which needs φ_south from domain.jl (UndefVarError otherwise), as
+archipelago.jl in 244.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/arctic_budget.jl | 1 +
+ analysis/ice_drift.jl     | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/analysis/arctic_budget.jl b/analysis/arctic_budget.jl
+index 0a71a7d..920e99e 100644
+--- a/analysis/arctic_budget.jl
++++ b/analysis/arctic_budget.jl
+@@ -32,6 +32,7 @@
+ 
+ include("../config.jl")
+ include("../validation_config.jl")   # command_line_option
++include("../domain.jl")              # φ_south: GLORYS's domain-wide files (validation/glorys.jl)
+ include("../transports.jl")          # section_waypoints, section_faces, open_face, unit_vector, dot3
+ include("../validation/glorys.jl")   # glorys_section_grid, glorys_section_fields, glorys_transport_dir, read_glorys
+ 
+diff --git a/analysis/ice_drift.jl b/analysis/ice_drift.jl
+index 11c7267..d24f912 100644
+--- a/analysis/ice_drift.jl
++++ b/analysis/ice_drift.jl
+@@ -14,6 +14,7 @@
+ 
+ include("../config.jl")
+ include("../validation_config.jl")   # command_line_option
++include("../domain.jl")              # φ_south: GLORYS's domain-wide files (validation/glorys.jl)
+ include("../validation/glorys.jl")   # read_glorys, glorys_domain_region, glorys_dir
+ 
+ using CairoMakie, Dates, JLD2, Printf
+-- 
+2.43.0
+
