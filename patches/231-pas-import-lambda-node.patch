@@ -1,0 +1,69 @@
+From 8a5be8c84251884cb770fe96591dd9ad943f8a34 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 22:35:10 -0500
+Subject: [PATCH] =?UTF-8?q?231:=20import=20=CE=BBnode,=20=CF=86node=20in?=
+ =?UTF-8?q?=20the=20four=20scripts=20of=20230=20(not=20exported;=20bering?=
+ =?UTF-8?q?=5Fhead.jl=20had=20no=20import)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/bathymetry_gridding.jl | 1 +
+ analysis/bering_geometry.jl     | 1 +
+ analysis/bering_head.jl         | 1 +
+ analysis/circulation_maps.jl    | 1 +
+ 4 files changed, 4 insertions(+)
+
+diff --git a/analysis/bathymetry_gridding.jl b/analysis/bathymetry_gridding.jl
+index 068ab0a..0c24cc7 100644
+--- a/analysis/bathymetry_gridding.jl
++++ b/analysis/bathymetry_gridding.jl
+@@ -46,6 +46,7 @@ using Oceananigans.Architectures: on_architecture
+ using Oceananigans.OutputReaders: OnDisk
+ using Oceananigans.Operators: Δyᶠᶜᶜ, Δxᶜᶠᶜ, Δzᶠᶜᶜ, Δzᶜᶠᶜ
+ using Oceananigans.Grids: inactive_node
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
+ using CairoMakie, Printf
+ 
+ #####
+diff --git a/analysis/bering_geometry.jl b/analysis/bering_geometry.jl
+index df4a1d6..46ccb0d 100644
+--- a/analysis/bering_geometry.jl
++++ b/analysis/bering_geometry.jl
+@@ -35,6 +35,7 @@ using Oceananigans
+ using Oceananigans.OutputReaders: OnDisk
+ using Oceananigans.Operators: Azᶜᶜᶜ, Axᶠᶜᶜ, Ayᶜᶠᶜ, Δyᶠᶜᶜ, Δxᶜᶠᶜ, Δzᶠᶜᶜ, Δzᶜᶠᶜ
+ using Oceananigans.Grids: inactive_node
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
+ using CairoMakie, Printf
+ 
+ # Sections (lon, lat waypoints; ends meant to be on land)
+diff --git a/analysis/bering_head.jl b/analysis/bering_head.jl
+index 0c34a44..c6606c6 100644
+--- a/analysis/bering_head.jl
++++ b/analysis/bering_head.jl
+@@ -20,6 +20,7 @@ include("../config.jl")
+ include("../validation_config.jl")   # command_line_option, data_dir
+ include("../domain.jl")              # φ_south
+ include("../validation/glorys.jl")   # read_glorys, glorys_domain_region
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
+ 
+ using Oceananigans
+ using Oceananigans.OutputReaders: OnDisk
+diff --git a/analysis/circulation_maps.jl b/analysis/circulation_maps.jl
+index 69e0c7e..445f185 100644
+--- a/analysis/circulation_maps.jl
++++ b/analysis/circulation_maps.jl
+@@ -35,6 +35,7 @@ include("../validation/glorys.jl")   # read_glorys, glorys_domain_region, glorys
+ using Oceananigans
+ using Oceananigans.OutputReaders: OnDisk
+ using Oceananigans.Grids: rnodes
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
+ using Oceananigans.Operators: Azᶜᶜᶜ
+ using CairoMakie, Dates, JLD2, Printf
+ 
+-- 
+2.43.0
+
