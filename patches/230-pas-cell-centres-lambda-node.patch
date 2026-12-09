@@ -1,0 +1,112 @@
+From cd98ff0c66e48d6cb70eb3705b167a12ba51f7dd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 22:30:56 -0500
+Subject: [PATCH] =?UTF-8?q?230:=20cell=20centres=20by=20=CE=BBnode/=CF=86n?=
+ =?UTF-8?q?ode=20in=20circulation=5Fmaps,=20bering=5Fhead,=20bering=5Fgeom?=
+ =?UTF-8?q?etry,=20bathymetry=5Fgridding?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+On an OrthogonalSphericalShellGrid, Oceananigans allocates the coordinate arrays with two more halo points than the
+grid's halo (new_metric), while λnodes/φnodes without halos slice the parent with the grid's halo: λnodes(grid,
+Center(), Center(), Center())[i, j] is cell (i-2, j-2)'s longitude. bathymetry_gridding.jl's registration found it
+(best shift (-2, -2) on every grid, from GEBCO and GLORYS). λnode(i, j, k, ...) indexes the OffsetArrays correctly
+(the model, the regridding and section_faces use it). These four scripts drew maps, chose boxes and sampled GLORYS
+two cells away from the model cell they compared with.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/bathymetry_gridding.jl | 9 ++++++---
+ analysis/bering_geometry.jl     | 8 ++++++--
+ analysis/bering_head.jl         | 8 ++++++--
+ analysis/circulation_maps.jl    | 8 ++++++--
+ 4 files changed, 24 insertions(+), 9 deletions(-)
+
+diff --git a/analysis/bathymetry_gridding.jl b/analysis/bathymetry_gridding.jl
+index cc824c1..068ab0a 100644
+--- a/analysis/bathymetry_gridding.jl
++++ b/analysis/bathymetry_gridding.jl
+@@ -122,8 +122,11 @@ end
+ # Cell-centre longitudes (−180…180) and latitudes of a grid, as (Nx, Ny) matrices
+ function bgr_coordinates(grid)
+     Nx, Ny = size(grid, 1), size(grid, 2)
+-    λ = Array(λnodes(grid, Center(), Center(), Center()))
+-    φ = Array(φnodes(grid, Center(), Center(), Center()))
++    # λnode/φnode, not λnodes/φnodes: on an OrthogonalSphericalShellGrid the coordinate arrays carry two more halo
++    # points than the grid's halo, so λnodes(grid, Center(), Center(), Center()) gives cell (i-2, j-2)'s coordinates at
++    # (i, j) (found with this script's registration table, 8 Dec 2026: best shift (-2, -2) on every grid).
++    λ = [λnode(i, j, 1, grid, Center(), Center(), Center()) for i in 1:Nx, j in 1:Ny]
++    φ = [φnode(i, j, 1, grid, Center(), Center(), Center()) for i in 1:Nx, j in 1:Ny]
+     if ndims(λ) == 1
+         λ, φ = [λ[i] for i in 1:Nx, j in 1:Ny], [φ[j] for i in 1:Nx, j in 1:Ny]
+     end
+@@ -329,7 +332,7 @@ if !isnothing(bgr_run)
+         println(bgr_report, "- No freshly gridded field of the same size and source to compare with.")
+     else
+         println(bgr_report, @sprintf("- Cell centres, run file against the grid built now: largest distance %.3f km.", bgr_run.coordinate_km))
+-        println(bgr_report, @sprintf("- Sea floor, run file against gridding now: largest |difference| %.2f m; %d cells differ by more than 1 cm.",
++        println(bgr_report, @sprintf("- Sea floor, run file against gridding now: largest |difference| %.2f m; %d cells differ by more than 1 cm (the run file holds the immersed boundary's bottom: partial cells adjusted, the sea floor cut at the grid's depth).",
+                                      bgr_run.depth_difference, bgr_run.cells_differing))
+     end
+     println(bgr_report, @sprintf("- Registration against native %s: mismatch %.3f at (0, 0); best shift (%d, %d), mismatch %.3f; features sit %+.0f km east, %+.0f km north.",
+diff --git a/analysis/bering_geometry.jl b/analysis/bering_geometry.jl
+index ff69621..df4a1d6 100644
+--- a/analysis/bering_geometry.jl
++++ b/analysis/bering_geometry.jl
+@@ -134,8 +134,12 @@ end
+ bg_grid = on_architecture(CPU(), FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid)
+ bg_Nx, bg_Ny = size(bg_grid, 1), size(bg_grid, 2)
+ bg_underlying = bg_grid.underlying_grid
+-bg_λ = Array(λnodes(bg_underlying, Center(), Center(), Center()))
+-bg_φ = Array(φnodes(bg_underlying, Center(), Center(), Center()))
++# Cell centres by λnode/φnode, not λnodes/φnodes: on an OrthogonalSphericalShellGrid the coordinate arrays carry
++# two more halo points than the grid's halo, so λnodes(grid, Center(), Center(), Center()) returns cell (i-2, j-2)'s
++# coordinates at (i, j) (Oceananigans, found 8 Dec 2026 with bathymetry_gridding.jl). λnode(i, j, k, ...) indexes
++# the arrays correctly, as the model, the regridding and transports.jl's section_faces do.
++bg_λ = [λnode(i, j, 1, bg_underlying, Center(), Center(), Center()) for i in 1:size(bg_underlying, 1), j in 1:size(bg_underlying, 2)]
++bg_φ = [φnode(i, j, 1, bg_underlying, Center(), Center(), Center()) for i in 1:size(bg_underlying, 1), j in 1:size(bg_underlying, 2)]
+ if ndims(bg_λ) == 1   # a latitude-longitude grid
+     bg_λ, bg_φ = [bg_λ[i] for i in 1:bg_Nx, j in 1:bg_Ny], [bg_φ[j] for i in 1:bg_Nx, j in 1:bg_Ny]
+ end
+diff --git a/analysis/bering_head.jl b/analysis/bering_head.jl
+index a32e24e..0c34a44 100644
+--- a/analysis/bering_head.jl
++++ b/analysis/bering_head.jl
+@@ -54,8 +54,12 @@ isempty(bh_missing) || error("$(length(bh_missing)) GLORYS free-surface files mi
+ # The model's cells in each box: wet, with their areas
+ bh_Nx, bh_Ny, _ = size(bh_grid)
+ bh_underlying = bh_grid.underlying_grid
+-bh_λ = Array(λnodes(bh_underlying, Center(), Center(), Center()))
+-bh_φ = Array(φnodes(bh_underlying, Center(), Center(), Center()))
++# Cell centres by λnode/φnode, not λnodes/φnodes: on an OrthogonalSphericalShellGrid the coordinate arrays carry
++# two more halo points than the grid's halo, so λnodes(grid, Center(), Center(), Center()) returns cell (i-2, j-2)'s
++# coordinates at (i, j) (Oceananigans, found 8 Dec 2026 with bathymetry_gridding.jl). λnode(i, j, k, ...) indexes
++# the arrays correctly, as the model, the regridding and transports.jl's section_faces do.
++bh_λ = [λnode(i, j, 1, bh_underlying, Center(), Center(), Center()) for i in 1:size(bh_underlying, 1), j in 1:size(bh_underlying, 2)]
++bh_φ = [φnode(i, j, 1, bh_underlying, Center(), Center(), Center()) for i in 1:size(bh_underlying, 1), j in 1:size(bh_underlying, 2)]
+ if ndims(bh_λ) == 1
+     bh_λ, bh_φ = [bh_λ[i] for i in 1:bh_Nx, j in 1:bh_Ny], [bh_φ[j] for i in 1:bh_Nx, j in 1:bh_Ny]
+ end
+diff --git a/analysis/circulation_maps.jl b/analysis/circulation_maps.jl
+index 485f37b..69e0c7e 100644
+--- a/analysis/circulation_maps.jl
++++ b/analysis/circulation_maps.jl
+@@ -71,8 +71,12 @@ isempty(circ_missing) || error("$(length(circ_missing)) GLORYS u/v files missing
+ #####
+ 
+ circ_underlying = circ_grid.underlying_grid
+-circ_λ = Array(λnodes(circ_underlying, Center(), Center(), Center()))
+-circ_φ = Array(φnodes(circ_underlying, Center(), Center(), Center()))
++# Cell centres by λnode/φnode, not λnodes/φnodes: on an OrthogonalSphericalShellGrid the coordinate arrays carry
++# two more halo points than the grid's halo, so λnodes(grid, Center(), Center(), Center()) returns cell (i-2, j-2)'s
++# coordinates at (i, j) (Oceananigans, found 8 Dec 2026 with bathymetry_gridding.jl). λnode(i, j, k, ...) indexes
++# the arrays correctly, as the model, the regridding and transports.jl's section_faces do.
++circ_λ = [λnode(i, j, 1, circ_underlying, Center(), Center(), Center()) for i in 1:size(circ_underlying, 1), j in 1:size(circ_underlying, 2)]
++circ_φ = [φnode(i, j, 1, circ_underlying, Center(), Center(), Center()) for i in 1:size(circ_underlying, 1), j in 1:size(circ_underlying, 2)]
+ if ndims(circ_λ) == 1
+     circ_λ, circ_φ = [circ_λ[i] for i in 1:circ_Nx, j in 1:circ_Ny], [circ_φ[j] for i in 1:circ_Nx, j in 1:circ_Ny]
+ end
+-- 
+2.43.0
+
