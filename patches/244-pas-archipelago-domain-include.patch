@@ -1,0 +1,32 @@
+From 52c39a97d7c7efc12ce459338eb7ca0d6469dc5a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 15:36:47 -0500
+Subject: [PATCH] =?UTF-8?q?244:=20archipelago.jl:=20include=20domain.jl=20?=
+ =?UTF-8?q?(=CF=86=5Fsouth)=20for=20GLORYS's=20domain-wide=20files?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Since 220, read_glorys cuts from the domain-wide files, whose region (glorys_domain_region) needs φ_south from domain.jl;
+archipelago.jl (163) did not include it: UndefVarError at the GLORYS sea-level boxes.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/archipelago.jl | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/analysis/archipelago.jl b/analysis/archipelago.jl
+index a03af39..c244e0d 100644
+--- a/analysis/archipelago.jl
++++ b/analysis/archipelago.jl
+@@ -22,6 +22,7 @@
+ 
+ include("../config.jl")
+ include("../validation_config.jl")
++include("../domain.jl")              # φ_south: GLORYS's domain-wide files (validation/glorys.jl)
+ include("../transports.jl")
+ include("../validation/glorys.jl")
+ 
+-- 
+2.43.0
+
