@@ -1,0 +1,54 @@
+From 6e5306e507f4db75f146c8f835be7626fe693906 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 12:47:32 -0500
+Subject: [PATCH] =?UTF-8?q?243:=20arctic=5Fbudget.jl:=20GLORYS's=20=CE=B7?=
+ =?UTF-8?q?=20from=20its=20domain-wide=20file,=20once=20per=20day?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+241 read zos in each section's own small box: those boxes have their own files from earlier analyses, so read_glorys
+downloaded one small file per section and day (~14 s each). Now one domain-wide zos per day (on disk, or one download),
+shared by all sections. Same numbers (nearest zos point either way).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/arctic_budget.jl | 18 +++++++++++-------
+ 1 file changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/analysis/arctic_budget.jl b/analysis/arctic_budget.jl
+index 7f24b63..0a71a7d 100644
+--- a/analysis/arctic_budget.jl
++++ b/analysis/arctic_budget.jl
+@@ -164,17 +164,21 @@ function abg_glorys_η(zos, grid, i, j)
+     φ = φnode(i, j, 1, grid, Center(), Center(), Center())
+     return zos.data[argmin(abs.(zos.lon .- λ)), argmin(abs.(zos.lat .- φ))]
+ end
+-for (name, lons, lats) in abg_sections
+-    grid, region, levels = glorys_section_grid(lons, lats, first(abg_glorys_dates))
+-    faces = abg_faces(grid, lons, lats)
+-    # GLORYS's η (zos) at the cell centres either side of each face: the nearest zos point
+-    for date in abg_glorys_dates
++# Each section's GLORYS grid and faces once; then day by day, GLORYS's η (zos) read once from its domain-wide file (one
++# file per day for all sections, not one small box per section and day) and taken at the nearest point
++abg_glorys_sections = Dict(name => begin
++                               grid, region, levels = glorys_section_grid(lons, lats, first(abg_glorys_dates))
++                               (; grid, region, levels, faces = abg_faces(grid, lons, lats))
++                           end for (name, lons, lats) in abg_sections)
++for (abg_k, date) in enumerate(abg_glorys_dates)
++    zos = read_glorys(:free_surface, GLORYSDaily(), glorys_domain_region(); date = DateTime(date))
++    for (name, _, _) in abg_sections
++        (; grid, region, levels, faces) = abg_glorys_sections[name]
+         u, v, _, _ = glorys_section_fields(grid, region, levels, date)
+-        zos = read_glorys(:free_surface, GLORYSDaily(), region; date = DateTime(date))
+         abg_record!(abg_glorys[name], abg_transports(grid, faces, u, v),
+                     abg_head((i, j) -> abg_glorys_η(zos, grid, i, j), faces))
+     end
+-    @info "GLORYS: $name done ($(length(abg_glorys_dates)) days)"
++    abg_k % 5 == 0 && @info @sprintf("GLORYS: %d / %d days (%s)", abg_k, length(abg_glorys_dates), date)
+ end
+ 
+ #####
+-- 
+2.43.0
+
