@@ -69,9 +69,9 @@ function idc_fill(vx, vy, ocean; passes = 4)
     end
     return vx, vy
 end
-let (mvx, mvy) = idc_fill(idc.mvx, idc.mvy, isfinite.(idc.a))
-    global idc = merge(idc, (; mvx, mvy, ms = (@. 100 * hypot(mvx, mvy)), ms_raw = idc.ms))   # ms_raw: for the numbers
-end
+idc_filled = idc_fill(idc.mvx, idc.mvy, isfinite.(idc.a))
+idc = merge(idc, (; mvx = idc_filled[1], mvy = idc_filled[2], ms = 100 .* hypot.(idc_filled[1], idc_filled[2]),
+                    ms_raw = idc.ms))   # ms_raw: the unfilled speeds, for the numbers
 idc_in   = [hypot(x, y) ≤ idc_rmax for x in idc.x, y in idc.x]
 idc_land = [idc_in[i, j] && !isfinite(idc.a[i, j]) ? 1.0 : NaN for i in 1:idc_n, j in 1:idc_n]
 idc_sea  = [idc_in[i, j] &&  isfinite(idc.a[i, j]) ? 1.0 : NaN for i in 1:idc_n, j in 1:idc_n]
