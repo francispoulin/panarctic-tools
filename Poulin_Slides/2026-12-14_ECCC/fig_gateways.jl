@@ -70,7 +70,7 @@ function gw_annual_figure(name, quantities, title)
         end
     end
     Legend(fig[2, 1:length(quantities)], fig.content[1]; orientation = :horizontal, nbanks = 2, tellheight = true)
-    Label(fig[0, 1:length(quantities)], title; fontsize = 28, font = :bold)
+    # No title in the figure: the slide has its own (the title argument is kept for the .md and for reference)
     save_slide(name, fig)
 end
 
