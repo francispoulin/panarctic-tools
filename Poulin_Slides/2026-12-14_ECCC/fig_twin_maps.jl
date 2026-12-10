@@ -15,8 +15,8 @@ using Oceananigans.OutputReaders: OnDisk
 
 const tw_root = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-098/output"
 const tw_runs = [("reference", "hindcast_2004_2006_7p5km_nz50_albedo_ib_cd1e-3"),
-                 ("air–ice drag 1.4e-3", "sep2004_122d_7p5km_nz50_albedo_ib_cd1e-3_airice1p4e-3"),
-                 ("ice strength P* 4e4", "sep2004_122d_7p5km_nz50_albedo_ib_cd1e-3_pstar4e4")]
+                 ("air–ice drag 1.4 × 10⁻³", "sep2004_122d_7p5km_nz50_albedo_ib_cd1e-3_airice1p4e-3"),
+                 ("ice strength P* = 4 × 10⁴ N/m²", "sep2004_122d_7p5km_nz50_albedo_ib_cd1e-3_pstar4e4")]
 const tw_month = isdefined(Main, :twin_maps_month) ? Main.twin_maps_month : Date(2004, 12)
 const tw_start = DateTime(2004, 9, 1)   # all three runs start on 1 Sep 2004
 
@@ -73,9 +73,9 @@ for (r, (key, what, range_ref, range_diff, cmap_ref)) in enumerate(rows)
                    key == "η" ? Reverse(:RdBu) : :viridis)
     Colorbar(fig[r, 2], hm_ref; label = what, height = Relative(0.8))
     local hm_diff
-    for (k, label) in enumerate(("air–ice drag 1.4e-3", "ice strength P* 4e4"))
+    for (k, label) in enumerate(("air–ice drag 1.4 × 10⁻³", "ice strength P* = 4 × 10⁴ N/m²"))
         diff = getproperty(tw[label], Symbol(key)) .- getproperty(ref, Symbol(key))
-        hm_diff = panel(2 + k, r == 1 ? "$label − reference" : "", diff, (-range_diff, range_diff), Reverse(:RdBu))
+        hm_diff = panel(2 + k, r == 1 ? "$label\nminus reference" : "", diff, (-range_diff, range_diff), Reverse(:RdBu))
     end
     Colorbar(fig[r, 5], hm_diff; label = "difference ($(key == "η" ? "cm" : "cm/s"))", height = Relative(0.8))
 end
