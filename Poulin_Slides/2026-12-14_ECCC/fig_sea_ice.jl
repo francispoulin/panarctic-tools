@@ -15,8 +15,8 @@ using JLD2
 
 const si_run_dir    = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-ne-glorys/output/hindcast_2004_2006_nemo_nz100_core_prc"
 const si_glorys_dir = "/mnt/autofs/bow.math/scratch/fpoulin/ocean_data/validation/GLORYS/sea_ice/pan"
-const si_regions    = [("KARA", "Kara Sea", "right"), ("NRDS", "Nordic Seas", "too much ice"),
-                       ("AMBA", "Amerasian Basin", "too thin")]
+const si_regions    = [("KARA", "Kara Sea", "extent right"), ("NRDS", "Nordic Seas", "too much ice"),
+                       ("AMBA", "Amerasian Basin", "thinning")]
 
 # All entries of a JLD2 file, groups flattened ("regions/codes" → regions_codes), as in plotting/runs.jl
 function si_read(path)
@@ -73,11 +73,11 @@ glorys_volume = stack(p.volume[:, 1] for p in glorys_days)   # (region, day)
 set_theme!(slide_theme())
 const si_model_colour, si_ref_colour, si_cdr_colour = "#D55E00", "#0072B2", "#404040"   # Okabe–Ito vermilion, blue; grey
 
-fig = Figure(size = (1700, 980))
+fig = Figure(size = (1700, 1000), figure_padding = (10, 40, 10, 10))
 months_axis(ms) = [12 * (year(m) - year(first_day)) + month(m) - month(first_day) for m in ms]
 tick_months = [Date(2004, 9), Date(2005, 3), Date(2005, 9), Date(2006, 3), Date(2006, 9)]
 tick_labels = ["Sep\n2004", "Mar\n2005", "Sep\n2005", "Mar\n2006", "Sep\n2006"]
-ratio_text(r) = isfinite(r) ? @sprintf("model / obs.  %.2f", r) : ""
+ratio_text(r) = isfinite(r) ? @sprintf("extent, model / satellite  %.2f", r) : "extent"
 mean_finite(x) = (v = filter(isfinite, x); isempty(v) ? NaN : sum(v) / length(v))
 
 io = IOBuffer()
@@ -93,26 +93,26 @@ for (c, (code, name, verdict)) in enumerate(si_regions)
     # Extent: model on the CDR's columns vs the CDR
     m_months, m_ext = si_monthly(cdr_times, cdr_data.model_extent[r_cdr, :] ./ 1e12)
     o_months, o_ext = si_monthly(cdr_times, cdr_data.observed_extent[r_cdr, :] ./ 1e12)
-    ax1 = Axis(fig[2, c]; ylabel = c == 1 ? "extent (10⁶ km²)" : "", xticks = (months_axis(tick_months), tick_labels))
+    ax1 = Axis(fig[2, c]; ylabel = c == 1 ? "extent (10⁶ km²)" : "", xticks = (months_axis(tick_months), tick_labels),
+               title = ratio_text(mean_finite(m_ext) / mean_finite(o_ext)), titlealign = :left, titlesize = 22,
+               titlefont = :regular)
     h_cdr = scatterlines!(ax1, months_axis(o_months), o_ext; color = si_cdr_colour, marker = :rect, markersize = 11,
                   linestyle = :dash, linewidth = 2.5, label = "satellite (NOAA/NSIDC CDR)")
     h_model = scatterlines!(ax1, months_axis(m_months), m_ext; color = si_model_colour, marker = :circle, markersize = 11,
                   linewidth = 3, label = "model")
     ylims!(ax1, 0, nothing)
-    text!(ax1, 0.03, 0.97; text = ratio_text(mean_finite(m_ext) / mean_finite(o_ext)), space = :relative,
-          align = (:left, :top), fontsize = 20, color = :black)
 
     # Volume: model vs GLORYS
     mv_months, m_vol = si_monthly(run_times, run_data.volume[r_run, :] ./ 1e12)
     gv_months, g_vol = si_monthly(glorys_times, glorys_volume[r_gl, :] ./ 1e12)
-    ax2 = Axis(fig[3, c]; ylabel = c == 1 ? "volume (10³ km³)" : "", xticks = (months_axis(tick_months), tick_labels))
+    ax2 = Axis(fig[3, c]; ylabel = c == 1 ? "volume (10³ km³)" : "", xticks = (months_axis(tick_months), tick_labels),
+               title = @sprintf("volume, model / GLORYS  %.2f", mean_finite(m_vol) / mean_finite(g_vol)),
+               titlealign = :left, titlesize = 22, titlefont = :regular)
     h_glorys = scatterlines!(ax2, months_axis(gv_months), g_vol; color = si_ref_colour, marker = :utriangle, markersize = 12,
                   linestyle = :dash, linewidth = 2.5, label = "GLORYS12")
     scatterlines!(ax2, months_axis(mv_months), m_vol; color = si_model_colour, marker = :circle, markersize = 11,
                   linewidth = 3, label = "model")
     ylims!(ax2, 0, nothing)
-    text!(ax2, 0.03, 0.97; text = @sprintf("model / GLORYS  %.2f", mean_finite(m_vol) / mean_finite(g_vol)),
-          space = :relative, align = (:left, :top), fontsize = 20, color = :black)
     linkxaxes!(ax1, ax2)
 
     println(io, "## $name ($code): $verdict\n\n| Month | Extent model / CDR | Volume model / GLORYS |\n|---|---|---|")
