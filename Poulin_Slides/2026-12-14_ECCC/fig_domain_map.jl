@@ -148,17 +148,17 @@ for (name, label) in dm_gateway_labels
     x, y = dm_great_circle(Float64.(s["lon"]), Float64.(s["lat"]))
     lines!(ax, x, y; color = "#F0E442", linewidth = 7)
     lx, ly = dm_project(dm_label_at[name]...)
-    text!(ax, lx, ly; text = label, fontsize = 36, font = :bold, color = :black, align = (:center, :center))
+    text!(ax, lx, ly; text = label, fontsize = clean ? 54 : 36, font = :bold, color = :black, align = (:center, :center))
 end
 
 if clean
     # The open boundaries named on the map, at the ends where the background is light (top right: land; bottom
     # right: shelf and land), just inside the pink edges
-    text!(ax, dm_x2 / 1e3 - 40, dm_y2 / 1e3 - 40; text = "Pacific open boundary", fontsize = 34, font = :bold,
+    text!(ax, dm_x2 / 1e3 - 40, dm_y2 / 1e3 - 40; text = "Pacific open boundary", fontsize = 44, font = :bold,
           color = :black, align = (:right, :top))
-    text!(ax, dm_x2 / 1e3 - 40, dm_y1 / 1e3 + 40; text = "Atlantic open boundary", fontsize = 34, font = :bold,
+    text!(ax, dm_x2 / 1e3 - 40, dm_y1 / 1e3 + 40; text = "Atlantic open boundary", fontsize = 44, font = :bold,
           color = :black, align = (:right, :bottom))
-    Colorbar(fig[1, 2], hm; label = "depth (m)", height = Relative(0.6), labelsize = 34, ticklabelsize = 32,
+    Colorbar(fig[1, 2], hm; label = "depth (m)", height = Relative(0.6), labelsize = 44, ticklabelsize = 40, width = 28,
              labelcolor = :black, ticklabelcolor = :black, ticks = 0:1000:5000)
 else
     Colorbar(fig[3, 2], hm; label = "depth (m)", height = Relative(0.7), labelsize = 30, ticklabelsize = 26,
