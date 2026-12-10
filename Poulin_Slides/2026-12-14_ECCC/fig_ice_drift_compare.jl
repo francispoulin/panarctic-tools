@@ -50,6 +50,28 @@ idc = jldopen(idc_file) do f
        mvx = Float64.(f["model/vx"]), mvy = Float64.(f["model/vy"]), ms = Float64.(f["model/speed_cm_s"]))
 end
 idc_n, idc_rmax = length(idc.x), maximum(idc.x)
+
+# The model's map has empty pixels in a regular pattern where its grid (7.5–15 km) is coarser than the ~9 km pixels.
+# Fill them from their filled neighbours (mean of ≥ 2 of the 8), a few passes, only where GLORYS has ocean: a
+# display fix, the means are unchanged where the model had data.
+function idc_fill(vx, vy, ocean; passes = 4)
+    vx, vy = copy(vx), copy(vy)
+    for _ in 1:passes
+        nx, ny = copy(vx), copy(vy)
+        for i in 2:size(vx, 1)-1, j in 2:size(vx, 2)-1
+            (isfinite(vx[i, j]) || !ocean[i, j]) && continue
+            around = [(i + a, j + b) for a in -1:1, b in -1:1 if (a, b) != (0, 0) && isfinite(vx[i + a, j + b])]
+            length(around) ≥ 2 || continue
+            nx[i, j] = sum(vx[p...] for p in around) / length(around)
+            ny[i, j] = sum(vy[p...] for p in around) / length(around)
+        end
+        vx, vy = nx, ny
+    end
+    return vx, vy
+end
+let (mvx, mvy) = idc_fill(idc.mvx, idc.mvy, isfinite.(idc.a))
+    global idc = merge(idc, (; mvx, mvy, ms = (@. 100 * hypot(mvx, mvy)), ms_raw = idc.ms))   # ms_raw: for the numbers
+end
 idc_in   = [hypot(x, y) ≤ idc_rmax for x in idc.x, y in idc.x]
 idc_land = [idc_in[i, j] && !isfinite(idc.a[i, j]) ? 1.0 : NaN for i in 1:idc_n, j in 1:idc_n]
 idc_sea  = [idc_in[i, j] &&  isfinite(idc.a[i, j]) ? 1.0 : NaN for i in 1:idc_n, j in 1:idc_n]
@@ -89,8 +111,8 @@ function idc_panel!(ax, vx, vy, speed; colorrange = (0, 10), spacing = 150, km_p
 end
 
 # Mean speed over the pixels where both have ice
-idc_both  = isfinite.(idc.ms) .& isfinite.(idc.gs)
-idc_mmean = sum(idc.ms[idc_both]) / count(idc_both)
+idc_both  = isfinite.(idc.ms_raw) .& isfinite.(idc.gs)
+idc_mmean = sum(idc.ms_raw[idc_both]) / count(idc_both)
 idc_gmean = sum(idc.gs[idc_both]) / count(idc_both)
 
 set_theme!(slide_theme())
@@ -107,7 +129,7 @@ save_slide("ice_drift_compare" * idc_suffix, fig)
 # The Archipelago and Nares Strait: 0–5 cm/s; arrows every ~90 km showing direction (length grows with √speed, at most
 # 70 km), so the fast Baffin Bay ice does not swamp the channels
 idc_polar(λ, φ) = (r = 2 * 6371.0 * tand((90 - φ) / 2); (r * sind(λ), -r * cosd(λ)))
-idc_box = [idc_polar(λ, φ) for λ in range(-123, -62; length = 30), φ in (71.0, 82.5)]
+idc_box = [idc_polar(λ, φ) for λ in range(-135, -55; length = 30), φ in (69.0, 84.0)]
 idc_zoom = (minimum(first.(idc_box)), maximum(first.(idc_box)), minimum(last.(idc_box)), maximum(last.(idc_box)))
 idc_zoom_aspect = (idc_zoom[2] - idc_zoom[1]) / (idc_zoom[4] - idc_zoom[3])
 zfig = Figure(size = (round(Int, 2 * 850 * idc_zoom_aspect) + 60, 1000), figure_padding = (10, 10, 10, 10))
