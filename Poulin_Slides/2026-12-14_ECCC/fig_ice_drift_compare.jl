@@ -2,6 +2,7 @@
 # frame, short panel titles, one colour scale and colour bar, arrows ∝ speed every ~150 km.
 #
 #   ice_drift_compare      the two maps
+#   ice_drift_compare_caa  the same, zoomed on the Archipelago, Nares Strait and northern Baffin Bay (0–5 cm/s)
 #   ice_drift_compare.md   mean speeds over the pixels where both have ice, for the speaker notes
 #
 # Reads the .jld2 that analysis/ice_drift.jl --model wrote (ice_drift_2005-09-01_2006-08-31.jld2, in the run's folder):
@@ -46,28 +47,32 @@ idc_in   = [hypot(x, y) ≤ idc_rmax for x in idc.x, y in idc.x]
 idc_land = [idc_in[i, j] && !isfinite(idc.a[i, j]) ? 1.0 : NaN for i in 1:idc_n, j in 1:idc_n]
 idc_sea  = [idc_in[i, j] &&  isfinite(idc.a[i, j]) ? 1.0 : NaN for i in 1:idc_n, j in 1:idc_n]
 
-# Arrows ∝ speed (10 cm/s ≈ 100 km) every ~150 km, tip inside the circle
+# Arrows ∝ speed every `spacing` km (`km_per_ms` km of arrow per m/s), tip inside the circle and the limits
 idc_dx = step(range(first(idc.x), last(idc.x); length = idc_n))
-function idc_arrows(vx, vy, speed)
-    s = max(1, round(Int, 150 / idc_dx))
+function idc_arrows(vx, vy, speed; spacing = 150, km_per_ms = 1000, lims = (-idc_rmax, idc_rmax, -idc_rmax, idc_rmax))
+    s = max(1, round(Int, spacing / idc_dx))
     xs, ys, us, vs = Float64[], Float64[], Float64[], Float64[]
     for i in 1:s:idc_n, j in 1:s:idc_n
-        (isfinite(speed[i, j]) && speed[i, j] > 0.3) || continue
-        u, v = 1000 * vx[i, j], 1000 * vy[i, j]          # 10 cm/s = 0.1 m/s → 100 km
-        hypot(idc.x[i] + u, idc.x[j] + v) < idc_rmax || continue
-        push!(xs, idc.x[i]); push!(ys, idc.x[j]); push!(us, u); push!(vs, v)
+        (isfinite(speed[i, j]) && speed[i, j] > 0.1) || continue
+        x, y = idc.x[i], idc.x[j]
+        (lims[1] ≤ x ≤ lims[2] && lims[3] ≤ y ≤ lims[4]) || continue
+        u, v = km_per_ms * vx[i, j], km_per_ms * vy[i, j]
+        hypot(x + u, y + v) < idc_rmax || continue
+        push!(xs, x); push!(ys, y); push!(us, u); push!(vs, v)
     end
     return xs, ys, us, vs
 end
 
-function idc_panel!(ax, vx, vy, speed)
+function idc_panel!(ax, vx, vy, speed; colorrange = (0, 10), spacing = 150, km_per_ms = 1000,
+                    lims = (-idc_rmax, idc_rmax, -idc_rmax, idc_rmax), shaftwidth = 1.8, tip = 8)
     hidedecorations!(ax); hidespines!(ax)
     heatmap!(ax, idc.x, idc.x, idc_sea;  colormap = [:white, :white],     colorrange = (0, 2), nan_color = :transparent)
     heatmap!(ax, idc.x, idc.x, idc_land; colormap = [:grey80, :grey80],   colorrange = (0, 2), nan_color = :transparent)
-    hm = heatmap!(ax, idc.x, idc.x, speed; colormap = :viridis, colorrange = (0, 10), highclip = :yellow,
+    hm = heatmap!(ax, idc.x, idc.x, speed; colormap = :viridis, colorrange, highclip = :yellow,
                   nan_color = :transparent)
-    arrows2d!(ax, idc_arrows(vx, vy, speed)...; color = :black, shaftwidth = 1.8, tipwidth = 8, tiplength = 8)
-    limits!(ax, -idc_rmax, idc_rmax, -idc_rmax, idc_rmax)
+    arrows2d!(ax, idc_arrows(vx, vy, speed; spacing, km_per_ms, lims)...; color = :black, shaftwidth,
+              tipwidth = tip, tiplength = tip)
+    limits!(ax, lims...)
     return hm
 end
 
@@ -86,6 +91,21 @@ Colorbar(fig[2, 1:2], hm; vertical = false, flipaxis = false, width = Relative(0
          label = "mean ice speed, Sep 2005 – Aug 2006 (cm/s); arrows: 10 cm/s ≈ 100 km", labelsize = 26, ticklabelsize = 24)
 colgap!(fig.layout, 20); rowgap!(fig.layout, 10)
 save_slide("ice_drift_compare", fig)
+
+# The Archipelago, Nares Strait and northern Baffin Bay: 0–5 cm/s, arrows every ~40 km, 1 cm/s ≈ 25 km
+idc_polar(λ, φ) = (r = 2 * 6371.0 * tand((90 - φ) / 2); (r * sind(λ), -r * cosd(λ)))
+idc_box = [idc_polar(λ, φ) for λ in range(-125, -55; length = 30), φ in (68.0, 84.0)]
+idc_zoom = (minimum(first.(idc_box)), maximum(first.(idc_box)), minimum(last.(idc_box)), maximum(last.(idc_box)))
+zfig = Figure(size = (1800, 1000), figure_padding = (10, 10, 10, 10))
+zkw = (; colorrange = (0, 5), spacing = 40, km_per_ms = 2500, lims = idc_zoom, shaftwidth = 2.5, tip = 11)
+idc_panel!(Axis(zfig[1, 1]; aspect = DataAspect(), title = "Model", titlefont = :bold, titlesize = 34),
+           idc.mvx, idc.mvy, idc.ms; zkw...)
+zhm = idc_panel!(Axis(zfig[1, 2]; aspect = DataAspect(), title = "GLORYS12", titlefont = :bold, titlesize = 34),
+                 idc.gvx, idc.gvy, idc.gs; zkw...)
+Colorbar(zfig[2, 1:2], zhm; vertical = false, flipaxis = false, width = Relative(0.5), height = 16,
+         label = "mean ice speed, Sep 2005 – Aug 2006 (cm/s); arrows: 1 cm/s ≈ 25 km", labelsize = 26, ticklabelsize = 24)
+colgap!(zfig.layout, 20); rowgap!(zfig.layout, 10)
+save_slide("ice_drift_compare_caa", zfig)
 
 write(joinpath(slides_figs, "ice_drift_compare.md"),
       "# ice_drift_compare (slide 8)\n\nSource: $idc_file\n\n" *
