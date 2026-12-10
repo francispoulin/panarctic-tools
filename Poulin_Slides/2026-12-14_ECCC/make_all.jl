@@ -9,7 +9,8 @@
 using Dates
 
 slides_scripts = isdefined(Main, :slides_only) ? Main.slides_only :
-                 ["fig_gateways.jl", "fig_year_to_year.jl", "fig_domain_map.jl", "fig_evp_convergence.jl"]
+                 ["fig_gateways.jl", "fig_year_to_year.jl", "fig_domain_map.jl", "fig_evp_convergence.jl",
+                  "fig_title_ice_drift.jl"]
 
 slides_log = joinpath(@__DIR__, "figures", "make_all.log")
 write(slides_log, "make_all.jl, $(Dates.now())\n")

@@ -18,6 +18,7 @@ model output directly (except `fig_domain_map.jl`, which reads GEBCO), so they r
 | `fig_evp_convergence.jl` | `evp_convergence` (sea-ice model slide or extra): ice-velocity error against EVP substeps by region (own marker and label per region); numbers typed in from the 27 Nov test |
 | `fig_gateways.jl` | `gateways_annual` (slides 7, 9), `gateway_blocks_{davis,fram,bso,bering}` (slides 8, 11) |
 | `fig_year_to_year.jl` | `transports_year1_year2` (slide 12), `eke_resolution` (slides 12, 16, 19) |
+| `fig_title_ice_drift.jl` | `title_ice_drift_light`, `_dark` (slide 1: no text, transparent outside 65°N), `ice_drift_glorys_clean` (body slide): GLORYS12 mean ice drift Sep 2005 – Aug 2006, from the .jld2 `analysis/ice_drift.jl` wrote |
 | `make_all.jl` | Runs all of them |
 | `figures/` | The output |
 
