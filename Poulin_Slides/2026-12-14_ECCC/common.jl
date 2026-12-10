@@ -191,6 +191,14 @@ const tsub_c    = "#000000"
 # One colour per grid spacing (Okabe–Ito), the same in every figure
 const spacing_colors = Dict(15.0 => "#0072B2", 10.0 => "#009E73", 7.5 => "#E69F00", 5.0 => "#D55E00", 4.0 => "#CC79A7")
 spacing_color(Δ) = get(spacing_colors, Float64(Δ), "#56B4E9")
+# A run's colour: its spacing's, half-way to white for 100 levels when the same spacing also has a 50-level run
+# (10 km: dark green 50 levels, light green 100 levels)
+function run_color(r, runs)
+    base = Makie.to_color(spacing_color(r.spacing))
+    twin = any(o -> o.spacing == r.spacing && o.levels != r.levels, runs)
+    (twin && r.levels == 100) || return base
+    return RGBAf(0.5 + 0.5 * base.r, 0.5 + 0.5 * base.g, 0.5 + 0.5 * base.b, 1)
+end
 # and one marker per grid spacing, so the runs are told apart without colour too (colour-blind readers, grey prints)
 const spacing_markers = Dict(15.0 => :circle, 10.0 => :rect, 7.5 => :utriangle, 5.0 => :diamond, 4.0 => :star5)
 spacing_marker(Δ) = get(spacing_markers, Float64(Δ), :xcross)

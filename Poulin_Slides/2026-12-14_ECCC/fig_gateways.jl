@@ -2,6 +2,7 @@
 #
 #   gateways_annual        annual (day-weighted block) means of volume, heat and freshwater at Davis, Fram, the BSO,
 #                          Bering and their sum: every hindcast, GLORYS, Tsubouchi et al.
+#   gateway_split          slide 10: Davis and Fram volume by 30-day block side by side, one y scale
 #   gateway_blocks_<name>  volume and heat by 30-day block at one gateway: the reference run (bold), the other
 #                          hindcasts, GLORYS and Tsubouchi et al. (a curve with a ±0.2 Sv / ±5 TW band: reading
 #                          their figures)
@@ -40,7 +41,7 @@ gw_names  = [gw_gateways; "Sum"]
 # Observations first, then the runs (coarsest first), then GLORYS
 gw_series = Any[(label = "Tsubouchi et al. (2018)", color = tsub_c, values = q -> gw_annual(gw_glorys, q, :tsubouchi))]
 for r in gw_runs
-    push!(gw_series, (label = r.label * (r.name == gw_reference ? " (reference)" : ""), color = spacing_color(r.spacing),
+    push!(gw_series, (label = r.label * (r.name == gw_reference ? " (reference)" : ""), color = run_color(r, gw_runs),
                       values = q -> gw_annual(gw_data[r.name], q, :model)))
 end
 push!(gw_series, (label = "GLORYS12", color = glorys_c, values = q -> gw_annual(gw_glorys, q, :glorys)))
@@ -98,32 +99,52 @@ end
 ##### By block, one gateway per figure
 #####
 
+# One panel: one gateway, one quantity, by block: the runs, GLORYS and Tsubouchi et al.
+function gw_block_panel!(ax, g, quantity)
+    ref = gw_glorys[quantity][g]
+    x = 1:length(ref.blocks)
+    hlines!(ax, [0]; color = ink, linewidth = 1)
+    for r in gw_runs
+        b = gw_data[r.name][quantity][g]
+        v = copy(b.model); v[b.days .== 0] .= NaN
+        main = r.name == gw_reference
+        scatterlines!(ax, x[1:length(v)], v; color = run_color(r, gw_runs), linewidth = main ? 4 : 2,
+                      linestyle = r.levels == 50 ? :dash : :solid, label = r.label,
+                      marker = spacing_marker(r.spacing), markersize = main ? 16 : 12)
+    end
+    lines!(ax, x, ref.glorys; color = glorys_c, linewidth = 3, linestyle = :dot, label = "GLORYS12")
+    # Tsubouchi et al.: a curve like the others, with the reading uncertainty as a band around it
+    tlabel = "Tsubouchi et al. (2018), band: ±0.2 Sv, ±5 TW (read off their figures)"
+    band!(ax, x, ref.tsubouchi .- gw_error[quantity], ref.tsubouchi .+ gw_error[quantity];
+          color = (tsub_c, 0.15), label = tlabel)
+    lines!(ax, x, ref.tsubouchi; color = tsub_c, linewidth = 3, label = tlabel)
+    scatter!(ax, x, ref.tsubouchi; color = tsub_c, marker = :hexagon, markersize = 15, label = tlabel)
+    return ax
+end
+gw_block_labels(g, quantity) = [first(b, 3) == "200" ? Dates.format(Date(b, dateformat"yyyy-mm"), "u") : b
+                                for b in gw_glorys[quantity][g].blocks]
+
 for g in gw_gateways
     fig = Figure(size = slide_size)
     for (c, quantity) in enumerate(("volume", "heat"))
-        ref = gw_glorys[quantity][g]
-        labels = [first(b, 3) == "200" ? Dates.format(Date(b, dateformat"yyyy-mm"), "u") : b for b in ref.blocks]
-        x = 1:length(labels)
+        labels = gw_block_labels(g, quantity)
         ax = Axis(fig[1, c]; title = "$g: " * lowercase(quantity_titles[quantity]) * " ($(gw_units[quantity]))",
-                  xticks = (x, labels), xlabel = "30-day block, Sep 2005 – Aug 2006",
+                  xticks = (1:length(labels), labels), xlabel = "30-day block, Sep 2005 – Aug 2006",
                   ylabel = c == 1 ? "transport into the Arctic" : "")
-        hlines!(ax, [0]; color = ink, linewidth = 1)
-        for r in gw_runs
-            b = gw_data[r.name][quantity][g]
-            v = copy(b.model); v[b.days .== 0] .= NaN
-            main = r.name == gw_reference
-            scatterlines!(ax, x[1:length(v)], v; color = spacing_color(r.spacing), linewidth = main ? 4 : 2,
-                          linestyle = r.levels == 50 ? :dash : :solid, label = r.label,
-                          marker = spacing_marker(r.spacing), markersize = main ? 16 : 12)
-        end
-        lines!(ax, x, ref.glorys; color = glorys_c, linewidth = 3, linestyle = :dot, label = "GLORYS12")
-        # Tsubouchi et al.: a curve like the others, with the reading uncertainty as a band around it
-        tlabel = "Tsubouchi et al. (2018), band: ±0.2 Sv, ±5 TW (read off their figures)"
-        band!(ax, x, ref.tsubouchi .- gw_error[quantity], ref.tsubouchi .+ gw_error[quantity];
-              color = (tsub_c, 0.15), label = tlabel)
-        lines!(ax, x, ref.tsubouchi; color = tsub_c, linewidth = 3, label = tlabel)
-        scatter!(ax, x, ref.tsubouchi; color = tsub_c, marker = :hexagon, markersize = 15, label = tlabel)
+        gw_block_panel!(ax, g, quantity)
     end
     Legend(fig[2, 1:2], fig.content[1]; orientation = :horizontal, nbanks = 2, merge = true)
     save_slide("gateway_blocks_$(lowercase(g))", fig)
 end
+
+# Slide 10: the split, Davis and Fram volume by block side by side, one y scale
+fig = Figure(size = slide_size)
+gw_split_axes = map(enumerate(("Davis", "Fram"))) do (c, g)
+    labels = gw_block_labels(g, "volume")
+    ax = Axis(fig[1, c]; title = "$g Strait: volume (Sv)", titlesize = 30, titlefont = :bold,
+              xticks = (1:length(labels), labels), ylabel = c == 1 ? "transport into the Arctic (Sv)" : "")
+    gw_block_panel!(ax, g, "volume")
+end
+linkyaxes!(gw_split_axes...)
+Legend(fig[2, 1:2], fig.content[1]; orientation = :horizontal, nbanks = 2, merge = true)
+save_slide("gateway_split", fig)
