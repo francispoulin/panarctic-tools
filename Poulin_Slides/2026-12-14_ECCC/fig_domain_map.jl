@@ -110,13 +110,20 @@ const dm_gateway_labels = Dict("fram_strait" => "Fram", "barents_sea_opening" =>
 const dm_label_at = Dict("bering_strait" => (-163.0, 63.0), "fram_strait" => (-22.0, 80.5),
                          "barents_sea_opening" => (24.0, 68.8), "davis_strait" => (-50.0, 68.2))
 
-fig = Figure(size = (1500, 1350))
+const dm_obc = "#CC79A7"   # open boundaries
+
+function dm_figure(; clean)
+fig = Figure(size = clean ? (1450, 1300) : (1500, 1350))
+if clean   # slide version: no title or captions (the slide says them); boundary names on the map
+    ax = Axis(fig[1, 1]; aspect = DataAspect(), limits = (dm_x1 / 1e3, dm_x2 / 1e3, dm_y1 / 1e3, dm_y2 / 1e3))
+else
 Label(fig[1, 1:2], "Model domain and gateways: polar stereographic (λ₀ = 40°W), 15 to 4 km";
       fontsize = 32, font = :bold, color = :black)
 Label(fig[2, 1], "Pacific open boundary (GLORYS12)"; fontsize = 28, color = :black)
 ax = Axis(fig[3, 1]; aspect = DataAspect(), limits = (dm_x1 / 1e3, dm_x2 / 1e3, dm_y1 / 1e3, dm_y2 / 1e3))
 Label(fig[4, 1], "Atlantic open boundary (GLORYS12)        bathymetry: GEBCO 2026 (IBCAO v4 north of 64°N)";
       fontsize = 28, color = :black)
+end
 hidedecorations!(ax)
 hm = heatmap!(ax, dm_xc, dm_yc, dm_depth; colormap = :deep, colorrange = (0, 5000), rasterize = 2)
 heatmap!(ax, dm_xc, dm_yc, dm_land; colormap = [RGBf(0.80, 0.78, 0.74), RGBf(0.80, 0.78, 0.74)], colorrange = (0, 2), rasterize = 2)
@@ -132,7 +139,6 @@ for λ in -180:30:150
 end
 
 # Open boundaries: the Atlantic (south, j = 1) and Pacific (north, j = Ny) edges of the rectangle
-const dm_obc = "#CC79A7"
 lines!(ax, [dm_x1, dm_x2] ./ 1e3, fill(dm_y1 / 1e3, 2); color = dm_obc, linewidth = 12)
 lines!(ax, [dm_x1, dm_x2] ./ 1e3, fill(dm_y2 / 1e3, 2); color = dm_obc, linewidth = 12)
 
@@ -145,7 +151,22 @@ for (name, label) in dm_gateway_labels
     text!(ax, lx, ly; text = label, fontsize = 36, font = :bold, color = :black, align = (:center, :center))
 end
 
-Colorbar(fig[3, 2], hm; label = "depth (m)", height = Relative(0.7), labelsize = 30, ticklabelsize = 26,
-         labelcolor = :black, ticklabelcolor = :black)
-rowgap!(fig.layout, 8)
-save_slide("domain_map", fig)
+if clean
+    # The open boundaries named on the map, at the ends where the background is light (top right: land; bottom
+    # right: shelf and land), just inside the pink edges
+    text!(ax, dm_x2 / 1e3 - 40, dm_y2 / 1e3 - 40; text = "Pacific open boundary", fontsize = 34, font = :bold,
+          color = :black, align = (:right, :top))
+    text!(ax, dm_x2 / 1e3 - 40, dm_y1 / 1e3 + 40; text = "Atlantic open boundary", fontsize = 34, font = :bold,
+          color = :black, align = (:right, :bottom))
+    Colorbar(fig[1, 2], hm; label = "depth (m)", height = Relative(0.6), labelsize = 34, ticklabelsize = 32,
+             labelcolor = :black, ticklabelcolor = :black, ticks = 0:1000:5000)
+else
+    Colorbar(fig[3, 2], hm; label = "depth (m)", height = Relative(0.7), labelsize = 30, ticklabelsize = 26,
+             labelcolor = :black, ticklabelcolor = :black)
+    rowgap!(fig.layout, 8)
+end
+return fig
+end
+
+save_slide("domain_map", dm_figure(clean = false))
+save_slide("domain_map_clean", dm_figure(clean = true))
