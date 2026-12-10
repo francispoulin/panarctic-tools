@@ -115,7 +115,7 @@ function gw_block_panel!(ax, g, quantity)
     end
     lines!(ax, x, ref.glorys; color = glorys_c, linewidth = 3, linestyle = :dot, label = "GLORYS12")
     # Tsubouchi et al.: a curve like the others, with the reading uncertainty as a band around it
-    tlabel = "Tsubouchi et al. (2018), band: ±0.2 Sv, ±5 TW (read off their figures)"
+    tlabel = "Tsubouchi et al. (2018) ± reading uncertainty"   # band: ±0.2 Sv, ±5 TW, read off their figures
     band!(ax, x, ref.tsubouchi .- gw_error[quantity], ref.tsubouchi .+ gw_error[quantity];
           color = (tsub_c, 0.15), label = tlabel)
     lines!(ax, x, ref.tsubouchi; color = tsub_c, linewidth = 3, label = tlabel)
