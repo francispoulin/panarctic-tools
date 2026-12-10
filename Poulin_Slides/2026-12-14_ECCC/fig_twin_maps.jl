@@ -1,6 +1,8 @@
 # The two twins of 10 Dec (patch 251) against the reference hindcast (250), as maps on the model's own grid (the same
 # grid in all three runs, so no regridding): sea level η and ice speed, a monthly mean.
 #
+#   twin_fields_<yyyy-mm>    2 rows (η, ice speed) × 3 columns (reference, air–ice twin, P* twin): the fields themselves,
+#                            one colour scale per row
 #   twin_maps_<yyyy-mm>      2 rows (η, ice speed) × 3 columns (reference; air–ice drag 1.4e-3 − reference;
 #                            P* 4e4 − reference); the reference on its own colour scale, both differences on one
 #   twin_maps_<yyyy-mm>.md   domain means (ice speed where ice), for the speaker notes
@@ -58,27 +60,49 @@ end
 
 ref = tw["reference"]
 set_theme!(slide_theme())
-fig = Figure(size = (1900, 1150))
 month_label = Dates.format(tw_month, "U yyyy")
-rows = (("η", "sea level (cm, relative to the domain mean)", (-40, 40), 8.0, :RdBu),
-        ("speed", "ice speed (cm/s)", (0, 15), 4.0, :viridis))
-for (r, (key, what, range_ref, range_diff, cmap_ref)) in enumerate(rows)
-    function panel(c, title, field, colorrange, colormap)
-        ax = Axis(fig[r, c]; aspect = DataAspect(), title, titlesize = 24)
-        hidedecorations!(ax); hidespines!(ax)
-        heatmap!(ax, Float64.(ref.land); colormap = [:white, :grey80], colorrange = (0, 1))
-        return heatmap!(ax, field; colormap, colorrange, nan_color = :transparent)
+const tw_titles = Dict("reference" => "Reference hindcast\nair–ice C = 1.63 × 10⁻³, P* = 2 × 10⁴ N/m²",
+                       "air–ice drag 1.4 × 10⁻³" => "Twin: air–ice C = 1.4 × 10⁻³\n(NEMO 3.6 / LIM2)",
+                       "ice strength P* = 4 × 10⁴ N/m²" => "Twin: P* = 4 × 10⁴ N/m²\n(ice twice as strong)")
+const tw_rows = (("η", "sea level η (cm, minus its domain mean)", (-40, 40), 8.0, Reverse(:RdBu)),
+                 ("speed", "ice speed |ū| (cm/s), mean ice cover ≥ 15 %", (0, 15), 4.0, :viridis))
+tw_labels = first.(tw_runs)
+
+function tw_panel!(fig, r, c, title, field, colorrange, colormap)
+    ax = Axis(fig[r, c]; aspect = DataAspect(), title, titlesize = 22)
+    hidedecorations!(ax); hidespines!(ax)
+    heatmap!(ax, Float64.(ref.land); colormap = [:white, :grey80], colorrange = (0, 1))
+    return heatmap!(ax, field; colormap, colorrange, nan_color = :transparent)
+end
+
+# 1. The fields themselves: each run's monthly mean, one colour scale per row
+fig = Figure(size = (1900, 1200))
+for (r, (key, what, range_ref, _, cmap)) in enumerate(tw_rows)
+    local hm
+    for (c, label) in enumerate(tw_labels)
+        hm = tw_panel!(fig, r, c, r == 1 ? tw_titles[label] : "", getproperty(tw[label], Symbol(key)), range_ref, cmap)
     end
-    hm_ref = panel(1, r == 1 ? "Reference, $month_label" : "", getproperty(ref, Symbol(key)), range_ref,
-                   key == "η" ? Reverse(:RdBu) : :viridis)
+    Colorbar(fig[r, 4], hm; label = what, height = Relative(0.8))
+end
+Label(fig[0, 1:3], "Monthly means, $month_label (day 92–122 of each run, all started from GLORYS12 on 1 Sep 2004; 7.5 km, 50 levels)";
+      fontsize = 22)
+colgap!(fig.layout, 12); rowgap!(fig.layout, 8)
+save_slide("twin_fields_$(Dates.format(tw_month, "yyyy-mm"))", fig)
+
+# 2. The differences: twin minus reference, the same month, cell by cell
+fig = Figure(size = (1900, 1150))
+for (r, (key, what, range_ref, range_diff, cmap_ref)) in enumerate(tw_rows)
+    hm_ref = tw_panel!(fig, r, 1, r == 1 ? tw_titles["reference"] : "", getproperty(ref, Symbol(key)), range_ref, cmap_ref)
     Colorbar(fig[r, 2], hm_ref; label = what, height = Relative(0.8))
     local hm_diff
-    for (k, label) in enumerate(("air–ice drag 1.4 × 10⁻³", "ice strength P* = 4 × 10⁴ N/m²"))
+    for (k, label) in enumerate(tw_labels[2:3])
         diff = getproperty(tw[label], Symbol(key)) .- getproperty(ref, Symbol(key))
-        hm_diff = panel(2 + k, r == 1 ? "$label\nminus reference" : "", diff, (-range_diff, range_diff), Reverse(:RdBu))
+        hm_diff = tw_panel!(fig, r, 2 + k, r == 1 ? replace(tw_titles[label], "\n" => "\n") * "\nminus reference" : "",
+                            diff, (-range_diff, range_diff), Reverse(:RdBu))
     end
-    Colorbar(fig[r, 5], hm_diff; label = "difference ($(key == "η" ? "cm" : "cm/s"))", height = Relative(0.8))
+    Colorbar(fig[r, 5], hm_diff; label = "twin − reference ($(key == "η" ? "cm" : "cm/s"))", height = Relative(0.8))
 end
+Label(fig[0, 1:4], "Monthly means, $month_label; the twins differ from the reference in one setting only"; fontsize = 22)
 colgap!(fig.layout, 12); rowgap!(fig.layout, 8)
 name = "twin_maps_$(Dates.format(tw_month, "yyyy-mm"))"
 save_slide(name, fig)
