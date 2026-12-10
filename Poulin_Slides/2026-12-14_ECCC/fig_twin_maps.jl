@@ -47,7 +47,8 @@ for (label, run) in tw_runs
     v, _, _ = tw_month_mean(ice, "vᵢ")
     a, _, _ = tw_month_mean(ice, "ℵ")
     speed = 100 .* hypot.(tw_centre_x(u, Nx), tw_centre_y(v, Ny))       # cm/s
-    land = interior(grid.immersed_boundary.bottom_height)[:, :, 1] .>= 0
+    zb = grid.immersed_boundary.bottom_height              # an offset array (halos), not a Field
+    land = [zb[i, j, 1] >= 0 for i in 1:Nx, j in 1:Ny]
     η[land] .= NaN
     speed[land .| (a .< 0.15)] .= NaN                                    # ice speed where the mean ice cover ≥ 15 %
     tw[label] = (; η = 100 .* (η .- sum(filter(isfinite, η)) / count(isfinite, η)),   # cm, relative to its domain mean
