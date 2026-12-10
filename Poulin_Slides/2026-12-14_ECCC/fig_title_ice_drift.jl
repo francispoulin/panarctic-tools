@@ -11,7 +11,7 @@
 # Colour: cmocean "ice", sequential (readable in grey and by colour-blind viewers), 0–10 cm/s, faster at the top
 # colour; dark version slow → fast = blue-grey → white, light version reversed (pale blue → dark navy). Arrows in
 # Okabe–Ito orange, visible on both. Body slide: arrows ∝ speed (10 cm/s ≈ 100 km) every
-# ~150 km. Title slide: fewer, thicker arrows (~400 km apart, length ∝ √speed, at most 260 km; direction only). Arrows
+# ~150 km. Title slide: fewer, thicker arrows (~250 km apart, length ∝ √speed, at most 220 km; direction only; the version on the slide). Arrows
 # whose tip would leave the 65°N circle are dropped. Same criteria as ice_drift.jl: mean over days with ice ≥ 15 %,
 # shown where ice on ≥ 30 % of days.
 #
@@ -80,7 +80,7 @@ function tid_arrow_set(spacing_km, length_km)
     return (; xs, ys, us, vs)
 end
 tid_body_arrows  = tid_arrow_set(150, sp -> tid_km_per_cm_s * sp)
-tid_title_arrows = tid_arrow_set(400, sp -> min(260.0, 110 * sqrt(sp)))
+tid_title_arrows = tid_arrow_set(250, sp -> min(220.0, 90 * sqrt(sp)))
 
 function tid_map!(ax; land, ocean, arrow_colour, colormap, arrows = tid_body_arrows,
                   shaftwidth = 1.5, tipwidth = 7, tiplength = 7)
@@ -101,7 +101,7 @@ for (name, land, ocean, arrow_colour, colormap) in
          ("title_ice_drift_dark",  tc("#3A4766"), tc("#1F2A44"), (tc("#E69F00"), 0.95), tid_colormaps.dark))
     fig = Figure(size = (1000, 1000), backgroundcolor = :transparent, figure_padding = 0)
     tid_map!(Axis(fig[1, 1]; aspect = DataAspect()); land, ocean, arrow_colour, colormap,
-             arrows = tid_title_arrows, shaftwidth = 6, tipwidth = 22, tiplength = 20)
+             arrows = tid_title_arrows, shaftwidth = 5, tipwidth = 18, tiplength = 16)
     save_slide(name, fig)
 end
 
@@ -120,5 +120,5 @@ write(joinpath(slides_figs, "title_ice_drift.md"),
       "# title_ice_drift (slide 1), ice_drift_glorys_clean\n\n" *
       "Source: $tid_file\n\n" *
       "Credit line for the slide: \"Mean sea-ice drift, Sep 2005 – Aug 2006, GLORYS12 (Copernicus Marine Service)\".\n" *
-      "Arrows: title $(length(tid_title_arrows.xs)) (~400 km apart, length 110√speed km, at most 260 km); " *
+      "Arrows: title $(length(tid_title_arrows.xs)) (~250 km apart, length 90√speed km, at most 220 km); " *
       "body $(length(tid_body_arrows.xs)) (~150 km apart, 10 cm/s ≈ 100 km).\n")
