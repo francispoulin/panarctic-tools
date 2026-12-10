@@ -1,0 +1,40 @@
+From 5873fb59d825986cb8038e6660c9f4909cfc66df Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 22:32:30 -0500
+Subject: [PATCH] 249: ice_drift.jl --model: fill the empty pixels of the
+ model's map (speckle)
+
+The model's cells were binned into ~9 km pixels; where the grid's spacing leaves a pixel with no cell, the map showed
+white dots. Such a pixel now takes the mean of its filled neighbours when at least 3 of the 8 are filled (coastlines
+and ice edges are left as they are).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/ice_drift.jl | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/analysis/ice_drift.jl b/analysis/ice_drift.jl
+index fc98a9c..b3ea2be 100644
+--- a/analysis/ice_drift.jl
++++ b/analysis/ice_drift.jl
+@@ -182,6 +182,17 @@ if icd_model
+     end
+     icd_model_vx = ifelse.(icd_pix.count .> 0, icd_pix.vx ./ max.(icd_pix.count, 1), NaN)
+     icd_model_vy = ifelse.(icd_pix.count .> 0, icd_pix.vy ./ max.(icd_pix.count, 1), NaN)
++    # Pixels that no model cell fell into (the grid's spacing varies, so some ~9 km pixels get none): the mean of the
++    # filled pixels among their 8 neighbours, if at least 3 are filled (fills the speckle, not coastlines or ice edges)
++    icd_holes = [(a, b) for a in 2:icd_n-1, b in 2:icd_n-1 if icd_pix.count[a, b] == 0]
++    icd_fill_x, icd_fill_y = copy(icd_model_vx), copy(icd_model_vy)
++    for (a, b) in icd_holes
++        around = [(a + da, b + db) for da in -1:1, db in -1:1 if (da, db) != (0, 0) && icd_pix.count[a + da, b + db] > 0]
++        length(around) ≥ 3 || continue
++        icd_fill_x[a, b] = sum(icd_model_vx[p...] for p in around) / length(around)
++        icd_fill_y[a, b] = sum(icd_model_vy[p...] for p in around) / length(around)
++    end
++    icd_model_vx, icd_model_vy = icd_fill_x, icd_fill_y
+     icd_model_speed = @. 100 * hypot(icd_model_vx, icd_model_vy)
+ end
+ 
+-- 
+2.43.0
+
