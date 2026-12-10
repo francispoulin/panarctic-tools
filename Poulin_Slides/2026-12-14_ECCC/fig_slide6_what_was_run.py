@@ -30,6 +30,6 @@ lines = [("Hindcasts at 15, 10 and 7.5 km", navy, 14, "normal"),
 yy = 1.55
 for s, c, fs, st in lines:
     ax.text(x0, yy, s, fontproperties=R, fontsize=fs, color=c, va="top", linespacing=1.2); yy -= 0.36
-ax.text(x0, 0.42, "Hindcasts before the 8 Dec fixes (albedo, pressure);\na corrected one ends Saturday",
+ax.text(x0, 0.34, "A hindcast with the latest fixes is under way",
         fontproperties=I, fontsize=10, color=dgrey, va="top", linespacing=1.3)
 fig.savefig("runs_box.png", transparent=True)
