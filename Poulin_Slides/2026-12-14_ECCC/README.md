@@ -19,6 +19,7 @@ model output directly (except `fig_domain_map.jl`, which reads GEBCO), so they r
 | `fig_gateways.jl` | `gateways_annual` (slides 7, 9), `gateway_blocks_{davis,fram,bso,bering}` (slides 8, 11) |
 | `fig_year_to_year.jl` | `transports_year1_year2` (slide 12), `eke_resolution` (slides 12, 16, 19) |
 | `fig_title_ice_drift.jl` | `title_ice_drift_light`, `_dark` (slide 1: no text, transparent outside 65°N), `ice_drift_glorys_clean` (body slide): GLORYS12 mean ice drift Sep 2005 – Aug 2006, from the .jld2 `analysis/ice_drift.jl` wrote |
+| `fig_sea_ice.jl` | `sea_ice_regions` (slide 7): Kara / Nordic Seas / Amerasian Basin, extent vs NOAA/NSIDC CDR (model on the CDR's columns) and volume vs GLORYS12, monthly means, reference hindcast; `.md` with the numbers |
 | `make_all.jl` | Runs all of them |
 | `figures/` | The output |
 
