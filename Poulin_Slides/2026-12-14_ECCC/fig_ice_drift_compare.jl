@@ -14,7 +14,14 @@
 include(joinpath(@__DIR__, "common.jl"))
 using JLD2
 
-const idc_name  = "ice_drift_2005-09-01_2006-08-31.jld2"
+# The period: the validation year by default; another one with, before the include,
+#   ice_drift_compare_period = ("2006-01-01", "2006-04-30")
+# (needs analysis/ice_drift.jl --model run for those dates); its figures get the dates in their names
+const idc_period = isdefined(Main, :ice_drift_compare_period) ? Main.ice_drift_compare_period : ("2005-09-01", "2006-08-31")
+const idc_name   = "ice_drift_$(idc_period[1])_$(idc_period[2]).jld2"
+const idc_suffix = idc_period == ("2005-09-01", "2006-08-31") ? "" : "_$(idc_period[1])_$(idc_period[2])"
+const idc_label  = idc_period == ("2005-09-01", "2006-08-31") ? "Sep 2005 – Aug 2006" :
+                   "$(Dates.format(Date(idc_period[1]), "u yyyy")) – $(Dates.format(Date(idc_period[2]), "u yyyy"))"
 const idc_roots = ["/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-ne-glorys/output",
                    "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-098/output",
                    "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-figures/output",
@@ -93,9 +100,9 @@ idc_panel!(Axis(fig[1, 1]; aspect = DataAspect(), title = "Model", titlefont = :
 hm = idc_panel!(Axis(fig[1, 2]; aspect = DataAspect(), title = "GLORYS12", titlefont = :bold, titlesize = 34),
                 idc.gvx, idc.gvy, idc.gs)
 Colorbar(fig[2, 1:2], hm; vertical = false, flipaxis = false, width = Relative(0.5), height = 16,
-         label = "mean ice speed, Sep 2005 – Aug 2006 (cm/s); arrows: 10 cm/s ≈ 100 km", labelsize = 26, ticklabelsize = 24)
+         label = "mean ice speed, $idc_label (cm/s); arrows: 10 cm/s ≈ 100 km", labelsize = 26, ticklabelsize = 24)
 colgap!(fig.layout, 20); rowgap!(fig.layout, 10)
-save_slide("ice_drift_compare", fig)
+save_slide("ice_drift_compare" * idc_suffix, fig)
 
 # The Archipelago and Nares Strait: 0–5 cm/s; arrows every ~90 km showing direction (length grows with √speed, at most
 # 70 km), so the fast Baffin Bay ice does not swamp the channels
@@ -111,11 +118,11 @@ idc_panel!(Axis(zfig[1, 1]; aspect = DataAspect(), title = "Model", titlefont = 
 zhm = idc_panel!(Axis(zfig[1, 2]; aspect = DataAspect(), title = "GLORYS12", titlefont = :bold, titlesize = 34),
                  idc.gvx, idc.gvy, idc.gs; zkw...)
 Colorbar(zfig[2, 1:2], zhm; vertical = false, flipaxis = false, width = Relative(0.8), height = 16,
-         label = "mean ice speed, Sep 2005 – Aug 2006 (cm/s); arrows show direction", labelsize = 26, ticklabelsize = 24)
+         label = "mean ice speed, $idc_label (cm/s); arrows show direction", labelsize = 26, ticklabelsize = 24)
 colgap!(zfig.layout, 15); rowgap!(zfig.layout, 10)
-save_slide("ice_drift_compare_caa", zfig)
+save_slide("ice_drift_compare_caa" * idc_suffix, zfig)
 
-write(joinpath(slides_figs, "ice_drift_compare.md"),
+write(joinpath(slides_figs, "ice_drift_compare$(idc_suffix).md"),
       "# ice_drift_compare (slide 8)\n\nSource: $idc_file\n\n" *
       @sprintf("Mean ice speed over the %d pixels (~9 km) where both have ice: model %.2f cm/s, GLORYS12 %.2f cm/s (ratio %.2f).\n",
                count(idc_both), idc_mmean, idc_gmean, idc_mmean / idc_gmean))
