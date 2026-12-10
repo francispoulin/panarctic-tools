@@ -2,7 +2,8 @@
 #
 #   gateways_annual        annual (day-weighted block) means of volume, heat and freshwater at Davis, Fram, the BSO,
 #                          Bering and their sum: every hindcast, GLORYS, Tsubouchi et al.
-#   gateway_split          slide 10: Davis and Fram volume by 30-day block side by side, one y scale
+#   gateway_quad           slide 10: Bering and BSO (inflows) above Davis and Fram (outflows), volume by block
+#   gateway_split           Davis and Fram volume by 30-day block side by side, one y scale
 #   gateway_blocks_<name>  volume and heat by 30-day block at one gateway: the reference run (bold), the other
 #                          hindcasts, GLORYS and Tsubouchi et al. (a curve with a ±0.2 Sv / ±5 TW band: reading
 #                          their figures)
@@ -148,3 +149,24 @@ end
 linkyaxes!(gw_split_axes...)
 Legend(fig[2, 1:2], fig.content[1]; orientation = :horizontal, nbanks = 2, merge = true)
 save_slide("gateway_split", fig)
+
+# Slide 10, 2 × 2: the inflows (Bering, BSO) on top, the outflows (Davis, Fram) below, volume by block. Each row has
+# its own y scale (the inflows and outflows differ in size); the two outflows share theirs.
+fig = Figure(size = (1600, 1000))
+gw_quad = Dict{String, Any}()
+for (row, pair, heading) in ((1, ("Bering", "BSO"), "Inflows"), (2, ("Davis", "Fram"), "Outflows"))
+    for (c, g) in enumerate(pair)
+        labels = gw_block_labels(g, "volume")
+        name = g == "BSO" ? "Barents Sea Opening" : "$g Strait"
+        ax = Axis(fig[row, c]; title = name, titlesize = 26, titlefont = :bold, titlealign = :left,
+                  xticks = (1:length(labels), labels), xticklabelsize = 18,
+                  ylabel = c == 1 ? "$heading (Sv)" : "")
+        gw_block_panel!(ax, g, "volume")
+        gw_quad[g] = ax
+    end
+end
+linkyaxes!(gw_quad["Davis"], gw_quad["Fram"])
+hidexdecorations!(gw_quad["Bering"]; ticks = false, grid = false); hidexdecorations!(gw_quad["BSO"]; ticks = false, grid = false)
+Legend(fig[3, 1:2], gw_quad["Bering"]; orientation = :horizontal, nbanks = 2, merge = true, labelsize = 19)
+rowgap!(fig.layout, 12)
+save_slide("gateway_quad", fig)
