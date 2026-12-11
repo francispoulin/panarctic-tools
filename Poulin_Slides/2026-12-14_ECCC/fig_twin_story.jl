@@ -439,10 +439,12 @@ function ts_line_map!(fig, c, title, field)
     end
     return hm
 end
-fig = Figure(size = isnothing(ts_map_glorys) ? (900, 850) : (1600, 850))
+# One panel (the reference) by default; twin_story_line_glorys = true before the include adds GLORYS12 beside it
+ts_line_both = (isdefined(Main, :twin_story_line_glorys) && Main.twin_story_line_glorys) && !isnothing(ts_map_glorys)
+fig = Figure(size = ts_line_both ? (1600, 850) : (900, 850))
 hm = ts_line_map!(fig, 1, "Reference hindcast, η + pᵃ/(ρ₀g)", ts_map_model)
-isnothing(ts_map_glorys) || ts_line_map!(fig, 2, "GLORYS12, η", ts_map_glorys)
-Colorbar(fig[1, isnothing(ts_map_glorys) ? 2 : 3], hm; label = "sea level − its northern-Baffin value (cm)",
+ts_line_both && ts_line_map!(fig, 2, "GLORYS12, η", ts_map_glorys)
+Colorbar(fig[1, ts_line_both ? 3 : 2], hm; label = "sea level − its northern-Baffin value (cm)",
          height = Relative(0.7))
 Label(fig[0, :], "Monthly mean, $month_label: the line of the sea-level profile"; fontsize = 22)
 colgap!(fig.layout, 10)
