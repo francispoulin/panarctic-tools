@@ -330,18 +330,23 @@ function ts_label_places!(ax)
 end
 on_pack(field) = ifelse.(pack, field, NaN)
 
-# Columns: reference, its colour bar, the twins, their colour bar
-ntw = length(ts_twins)
+# Columns: reference, its colour bar, the twins, their colour bar. Which twins: twin_story_maps_twins = ["airice",
+# "airicemom"] before the include (keys of ts_runs; default all that have the month); the colour range of the
+# differences: twin_story_maps_range = 6 (cm/s and cm; default 4)
+ts_map_keys  = isdefined(Main, :twin_story_maps_twins) ? Main.twin_story_maps_twins : [r[1] for r in ts_twins]
+ts_map_twins = filter(r -> r[1] in ts_map_keys, ts_twins)
+ts_map_range = isdefined(Main, :twin_story_maps_range) ? Float64(Main.twin_story_maps_range) : 4.0
+ntw = length(ts_map_twins)
 fig = Figure(size = (430 * (1 + ntw) + 260, 1000))
 hm_diff = nothing
 # Row 1: ice speed
 ax, hm = ts_map!(fig, 1, 1, ts_title["reference"] * "\nice speed", on_pack(ref.speed), (0, 20), :viridis)
 ts_label_places!(ax)
 Colorbar(fig[1, 2], hm; label = "ice speed |ū| (cm/s)", height = Relative(0.75))
-for (c, r) in enumerate(ts_twins)
+for (c, r) in enumerate(ts_map_twins)
     global hm_diff
     _, hm_diff = ts_map!(fig, 1, 2 + c, ts_title[r[1]] * "\nminus reference", on_pack(ts[r[1]].speed .- ref.speed),
-                         (-4, 4), Reverse(:RdBu))
+                         (-ts_map_range, ts_map_range), Reverse(:RdBu))
 end
 isnothing(hm_diff) || Colorbar(fig[1, 3 + ntw], hm_diff; label = "twin − reference (cm/s)", height = Relative(0.75))
 # Row 2: sea level, each run minus its own mean over the pack
@@ -350,9 +355,9 @@ ax, hm = ts_map!(fig, 2, 1, "sea level η\nminus its mean over the pack", η_rel
 lines!(ax, [I[1] - first(ts_irange) + 1 for I in ts_cells], [I[2] - first(ts_jrange) + 1 for I in ts_cells];
        color = :black, linewidth = 2.5, linestyle = :dash)
 Colorbar(fig[2, 2], hm; label = "η (cm)", height = Relative(0.75))
-for (c, r) in enumerate(ts_twins)
+for (c, r) in enumerate(ts_map_twins)
     global hm_diff
-    _, hm_diff = ts_map!(fig, 2, 2 + c, "", η_rel(ts[r[1]]) .- η_rel(ref), (-4, 4), Reverse(:RdBu))
+    _, hm_diff = ts_map!(fig, 2, 2 + c, "", η_rel(ts[r[1]]) .- η_rel(ref), (-ts_map_range, ts_map_range), Reverse(:RdBu))
 end
 isnothing(hm_diff) || Colorbar(fig[2, 3 + ntw], hm_diff; label = "twin − reference (cm)", height = Relative(0.75))
 Label(fig[0, 1:3 + ntw], "Monthly means, $month_label, where the reference has ≥ 15 % ice. Every run starts from GLORYS12 " *
