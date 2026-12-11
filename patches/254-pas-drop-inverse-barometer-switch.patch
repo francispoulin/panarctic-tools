@@ -1,0 +1,215 @@
+From 35a3e2b2b28f9e748ac4be6e0624c438ba9d27d6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 20:30:47 -0500
+Subject: [PATCH] 254: drop [atmosphere] inverse_barometer: the dataset decides
+ (NumericalEarth #676)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Nora's review of #66: two switches (pressure, inverse_barometer) allowed two inconsistent
+combinations. NumericalEarth (#676) already takes parent_includes_inverse_barometer from the dataset
+(GLORYS: its η has none) and adds the child's own response to the pressure it is forced with, which
+is zero when pressure = false (nested_pressure_off.jl leaves the potential at zero). So the switch is
+removed and pressure is the only one; a config that still has inverse_barometer stops with an error.
+Configs and test configs updated. With pressure = false the inverse-barometer field is now computed
+(and zero) instead of absent.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ config.toml                             | 7 +++----
+ config_sep2005_15km_nz50.toml           | 4 ----
+ config_smoke_test.toml                  | 4 ----
+ config_smoke_test_glorys12_physics.toml | 4 ----
+ config_smoke_test_nemo.toml             | 4 ----
+ config_smoke_test_sep2005.toml          | 4 ----
+ panarctic.jl                            | 8 +++++---
+ test/configs/ci.toml                    | 1 -
+ test/configs/ci_restart.toml            | 1 -
+ test/configs/ci_variant.toml            | 1 -
+ test/configs/ci_variant_restart.toml    | 1 -
+ test/configs/real_data.toml             | 1 -
+ 12 files changed, 8 insertions(+), 32 deletions(-)
+
+diff --git a/config.toml b/config.toml
+index 5d151be..4d90940 100644
+--- a/config.toml
++++ b/config.toml
+@@ -37,10 +37,9 @@ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5
+ pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
+                            # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
+                            # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+-inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+-                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+-                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+-                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
++                           # With pressure on, NumericalEarth adds the model's own inverse-barometer sea level to GLORYS's η
++                           # at the open sides and to the initial free surface (GLORYS's η has none, issue #37); with it
++                           # off, that response is zero. Nothing to set: the dataset decides (NumericalEarth #676)
+ 
+ [output]
+ average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
+diff --git a/config_sep2005_15km_nz50.toml b/config_sep2005_15km_nz50.toml
+index 5de58cc..bb58df5 100644
+--- a/config_sep2005_15km_nz50.toml
++++ b/config_sep2005_15km_nz50.toml
+@@ -27,10 +27,6 @@ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5
+ pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
+                            # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
+                            # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+-inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+-                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+-                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+-                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
+ 
+ [output]
+ average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
+diff --git a/config_smoke_test.toml b/config_smoke_test.toml
+index 73ed896..0bb442b 100644
+--- a/config_smoke_test.toml
++++ b/config_smoke_test.toml
+@@ -28,10 +28,6 @@ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5
+ pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
+                            # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
+                            # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+-inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+-                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+-                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+-                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
+ 
+ [output]
+ average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
+diff --git a/config_smoke_test_glorys12_physics.toml b/config_smoke_test_glorys12_physics.toml
+index 8c23b7a..9f02538 100644
+--- a/config_smoke_test_glorys12_physics.toml
++++ b/config_smoke_test_glorys12_physics.toml
+@@ -42,10 +42,6 @@ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5
+ pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
+                            # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
+                            # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+-inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+-                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+-                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+-                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
+ 
+ [output]
+ average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
+diff --git a/config_smoke_test_nemo.toml b/config_smoke_test_nemo.toml
+index 799ff74..6614a1b 100644
+--- a/config_smoke_test_nemo.toml
++++ b/config_smoke_test_nemo.toml
+@@ -27,10 +27,6 @@ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5
+ pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
+                            # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
+                            # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+-inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+-                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+-                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+-                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
+ 
+ [output]
+ average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
+diff --git a/config_smoke_test_sep2005.toml b/config_smoke_test_sep2005.toml
+index 389a1d2..c0eee70 100644
+--- a/config_smoke_test_sep2005.toml
++++ b/config_smoke_test_sep2005.toml
+@@ -27,10 +27,6 @@ forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5
+ pressure = false           # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
+                            # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
+                            # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
+-inverse_barometer = false  # with pressure = true: GLORYS's η carries no response to the pressure (issue #37), so add the
+-                           # inverse-barometer sea level −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) to GLORYS's η at the open sides (Flather) and
+-                           # to the initial free surface; its domain mean is removed, so the volume is unchanged.
+-                           # Keep false with pressure = false: then neither the model nor GLORYS feels the pressure
+ 
+ [output]
+ average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
+diff --git a/panarctic.jl b/panarctic.jl
+index 35a1475..39a7927 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -7,6 +7,11 @@ include("jra55_read_fix.jl")
+ # The atmospheric pressure on the nested ocean ([atmosphere] pressure, off by default; see config.toml). NumericalEarth
+ # applies it to a nested ocean by itself, so switching it off needs nested_pressure_off.jl
+ get(config["atmosphere"], "pressure", false) || include("nested_pressure_off.jl")
++# The inverse-barometer sea level at the open sides follows from the dataset (NumericalEarth #676: GLORYS's η has none,
++# so the model's own response to the pressure is added, zero when pressure = false); there is no switch for it
++haskey(config["atmosphere"], "inverse_barometer") &&
++    error("[atmosphere] inverse_barometer is gone: NumericalEarth adds the inverse barometer to GLORYS's sea level " *
++          "whenever pressure = true (and it is zero when pressure = false). Remove the line from $config_file")
+ 
+ # The bottom jets of partial cells (Oceananigans issue #6532) are fixed in Oceananigans itself since #6538 (on its main,
+ # pinned in Project.toml); the run-time override of #6533 (partial_cell_fix.jl) is gone with it.
+@@ -91,9 +96,6 @@ ocean = nested_ocean_simulation(grid, dataset;
+                                 tracer_scheme = TracerReservoir(inflow_length_scale = bc["tracer_inflow_km"] * kilometers),
+                                 relaxation_rate = bc["relaxation_hours"] > 0 ? 1 / (bc["relaxation_hours"] * hours) : nothing,
+                                 net_inflow, net_inflow_depth_exponent,
+-                                # [atmosphere] inverse_barometer = true adds the model's own inverse-barometer response to GLORYS's
+-                                # η at the open sides (GLORYS has none); NumericalEarth (#676) now asks the opposite question
+-                                parent_includes_inverse_barometer = !get(config["atmosphere"], "inverse_barometer", false),
+                                 free_surface = SplitExplicitFreeSurface(grid; cfl = 0.7, fixed_Δt = Δt),
+                                 momentum_advection = WENOVectorInvariant(; order=5, time_discretization),
+                                 tracer_advection = WENO(; order=7, time_discretization, minimum_buffer_upwind_order=1),
+diff --git a/test/configs/ci.toml b/test/configs/ci.toml
+index edd4b68..84ad85e 100644
+--- a/test/configs/ci.toml
++++ b/test/configs/ci.toml
+@@ -20,7 +20,6 @@ dt_minutes = 20
+ [atmosphere]
+ forcing           = "jra55"
+ pressure          = false
+-inverse_barometer = false
+ 
+ [output]
+ average_hours   = 12
+diff --git a/test/configs/ci_restart.toml b/test/configs/ci_restart.toml
+index 2b5762a..ef37e0a 100644
+--- a/test/configs/ci_restart.toml
++++ b/test/configs/ci_restart.toml
+@@ -21,7 +21,6 @@ dt_minutes = 20
+ [atmosphere]
+ forcing           = "jra55"
+ pressure          = false
+-inverse_barometer = false
+ 
+ [output]
+ average_hours   = 12
+diff --git a/test/configs/ci_variant.toml b/test/configs/ci_variant.toml
+index a2fd4e5..ab22226 100644
+--- a/test/configs/ci_variant.toml
++++ b/test/configs/ci_variant.toml
+@@ -41,7 +41,6 @@ dt_minutes = 20
+ [atmosphere]
+ forcing           = "jra55"
+ pressure          = true
+-inverse_barometer = true
+ 
+ [output]
+ average_hours   = 24
+diff --git a/test/configs/ci_variant_restart.toml b/test/configs/ci_variant_restart.toml
+index f0a5687..6d9b070 100644
+--- a/test/configs/ci_variant_restart.toml
++++ b/test/configs/ci_variant_restart.toml
+@@ -38,7 +38,6 @@ dt_minutes = 20
+ [atmosphere]
+ forcing           = "jra55"
+ pressure          = true
+-inverse_barometer = true
+ 
+ [output]
+ average_hours   = 24
+diff --git a/test/configs/real_data.toml b/test/configs/real_data.toml
+index 8a86775..efbe841 100644
+--- a/test/configs/real_data.toml
++++ b/test/configs/real_data.toml
+@@ -20,7 +20,6 @@ dt_minutes = 20
+ [atmosphere]
+ forcing           = "jra55"
+ pressure          = false
+-inverse_barometer = false
+ 
+ [output]
+ average_hours   = 12
+-- 
+2.43.0
+
