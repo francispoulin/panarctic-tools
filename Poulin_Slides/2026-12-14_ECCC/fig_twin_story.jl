@@ -293,7 +293,8 @@ for r in ts_shown
 end
 ref = ts["reference"]
 
-ts_glorys = let g = ts_glorys_month()
+ts_glorys_field = ts_glorys_month()
+ts_glorys = let g = ts_glorys_field
     if isnothing(g)
         @warn "No GLORYS zos for $(Dates.format(ts_month, "u yyyy")): the sea-level profile without GLORYS12"
         nothing
@@ -390,11 +391,62 @@ for (x, label) in ts_ticks
     text!(ax, x, ymax; text = label, align = (:center, :bottom), fontsize = 15)
 end
 ylims!(ax, nothing, ymax * 1.25 + 1)
-axislegend(ax; position = :rt, labelsize = 16, merge = true)
+axislegend(ax; position = :lb, labelsize = 16, merge = true)
 Label(fig[2, 1], "Model: η + pᵃ/(ρ₀g), its sea level without the inverse-barometer response to JRA55's pressure " *
-      @sprintf("(here %+.1f cm at the Beaufort box), as GLORYS12's η has none. ", ts_ib_head) *
+      @sprintf("(here %+.1f cm at the Beaufort box), as GLORYS12's η has none.\n", ts_ib_head) *
       "Each run's monthly mean; GLORYS12 at its point nearest each model cell"; fontsize = 15, tellwidth = false)
 save_slide("twin_story_head_$ts_name", fig)
+
+#####
+##### Figure 3: where the line is, on the sea level it samples (reference and GLORYS12, same colour scale)
+#####
+
+# Crop around the line, 40 cells of margin
+ts_li = max(1, minimum(I[1] for I in ts_cells) - 40):min(Nx, maximum(I[1] for I in ts_cells) + 40)
+ts_lj = max(1, minimum(I[2] for I in ts_cells) - 40):min(Ny, maximum(I[2] for I in ts_cells) + 40)
+# Reference: η + pᵃ/(ρ₀g) relative to the Baffin box (as the profile); GLORYS12 at its nearest point to each cell
+ts_ref_η = copy(ref.η); ts_ref_η[land] .= NaN
+ts_ref_ηb = ts_box_mean(ts_ref_η, :baffin_north)
+ts_map_model = [land[i, j] ? NaN : ts_ref_η[i, j] - ts_ref_ηb + 100 * (ts_p_at(Λ[i, j], Φ[i, j]) - ts_pb) / ts_ρ₀g
+                for i in ts_li, j in ts_lj]
+ts_map_glorys = if isnothing(ts_glorys_field)
+    nothing
+else
+    g = ts_glorys_field
+    gb = ts_glorys_box(g, ts_boxes.baffin_north)
+    Δλ, Δφ = g.lon[2] - g.lon[1], g.lat[2] - g.lat[1]
+    [land[i, j] ? NaN :
+         g.η[clamp(round(Int, (Λ[i, j] - g.lon[1]) / Δλ) + 1, 1, length(g.lon)),
+             clamp(round(Int, (Φ[i, j] - g.lat[1]) / Δφ) + 1, 1, length(g.lat))] - gb
+     for i in ts_li, j in ts_lj]
+end
+ts_tick_cells = [(label, ts_cells[argmin(abs.(ts_distance .- x))]) for (x, label) in ts_ticks]
+
+function ts_line_map!(fig, c, title, field)
+    ax = Axis(fig[1, c]; aspect = DataAspect(), title, titlesize = 20)
+    hidedecorations!(ax); hidespines!(ax)
+    heatmap!(ax, Float64.(land[ts_li, ts_lj]); colormap = [:white, :grey80], colorrange = (0, 1))
+    hm = heatmap!(ax, field; colormap = :viridis, colorrange = (-5, 40), nan_color = :transparent)
+    xs = [I[1] - first(ts_li) + 1 for I in ts_cells]
+    ys = [I[2] - first(ts_lj) + 1 for I in ts_cells]
+    lines!(ax, xs, ys; color = :white, linewidth = 5)
+    lines!(ax, xs, ys; color = :black, linewidth = 2.5, linestyle = :dash)
+    for (label, I) in ts_tick_cells
+        x, y = I[1] - first(ts_li) + 1, I[2] - first(ts_lj) + 1
+        scatter!(ax, [x], [y]; color = :white, strokecolor = :black, strokewidth = 2, markersize = 14)
+        text!(ax, x, y; text = replace(label, "\n" => " "), align = (:left, :bottom), offset = (8, 6), fontsize = 15,
+              font = :bold, color = :black, glowcolor = (:white, 0.9), glowwidth = 4)
+    end
+    return hm
+end
+fig = Figure(size = isnothing(ts_map_glorys) ? (900, 850) : (1600, 850))
+hm = ts_line_map!(fig, 1, "Reference hindcast, η + pᵃ/(ρ₀g)", ts_map_model)
+isnothing(ts_map_glorys) || ts_line_map!(fig, 2, "GLORYS12, η", ts_map_glorys)
+Colorbar(fig[1, isnothing(ts_map_glorys) ? 2 : 3], hm; label = "sea level − its northern-Baffin value (cm)",
+         height = Relative(0.7))
+Label(fig[0, :], "Monthly mean, $month_label: the line of the sea-level profile"; fontsize = 22)
+colgap!(fig.layout, 10)
+save_slide("twin_story_line_$ts_name", fig)
 
 #####
 ##### Numbers
