@@ -454,6 +454,70 @@ Label(fig[2, 1], "Model: η + pᵃ/(ρ₀g), its sea level without the inverse-b
 save_slide("twin_story_head_$ts_name", fig)
 
 #####
+##### Figure 2b: the profile for the slide (twin_story_head_slide_<yyyy-mm>). Reference and GLORYS12 bold, the maps'
+##### twins (twin_story_maps_twins) thin; place names as the x ticks; the drop from the gyre centre onto the Beaufort
+##### shelf marked for the reference and GLORYS12; the gap between them downstream of the shelf shaded. No title, no
+##### markers, no caption (the inverse-barometer note goes in the speaker notes). GLORYS12 not smoothed.
+##### The two drop brackets sit twin_story_drop_dx = (60, 230) km right of the shelf tick (reference, GLORYS12).
+#####
+
+const ts_slide_tick_names = Dict("Beaufort\nGyre" => "Beaufort\nGyre", "Beaufort\nbox" => "Beaufort\nshelf",
+                                 "M'Clure\nStrait" => "M'Clure\nStrait", "Viscount\nMelville" => "Viscount\nMelville",
+                                 "Barrow\nStrait" => "Barrow\nStrait", "Lancaster\nSound" => "Lancaster\nSound",
+                                 "Baffin\nbox" => "Baffin\nBay")
+ts_navy, ts_grey = "#1F2A44", "#8C8C8C"
+ts_drop_dx = isdefined(Main, :twin_story_drop_dx) ? Main.twin_story_drop_dx : (60.0, 230.0)
+ts_k_at(x) = argmin(abs.(ts_distance .- x))
+ts_k_gyre, ts_k_shelf = ts_k_at(ts_ticks[1][1]), ts_k_at(ts_ticks[2][1])
+ts_x_shelf = ts_distance[ts_k_shelf]
+
+fig = Figure(size = (1500, 760))
+ax = Axis(fig[1, 1]; ylabel = "sea level relative to Baffin (cm)",
+          xticks = ([x for (x, _) in ts_ticks], [get(ts_slide_tick_names, l, l) for (_, l) in ts_ticks]),
+          xgridvisible = true, xgridcolor = (:black, 0.08), xticklabelsize = 20)
+hlines!(ax, [0]; color = (:black, 0.3))
+ts_has_glorys = !isnothing(ts_glorys)
+if ts_has_glorys     # the reference's deficit downstream of the shelf
+    ts_ks = ts_k_shelf:length(ts_distance)
+    band!(ax, ts_distance[ts_ks], ref.along[ts_ks], ts_glorys.along[ts_ks]; color = (ts_navy, 0.10))
+end
+for r in ts_map_twins
+    lines!(ax, ts_distance, ts[r[1]].along; color = r[4], linewidth = 2, linestyle = r[6],
+           label = replace(get(ts_short_title, r[1], r[1]), "\n" => " "))
+end
+ts_has_glorys && lines!(ax, ts_distance, ts_glorys.along; color = ts_grey, linewidth = 4, label = "GLORYS12")
+lines!(ax, ts_distance, ref.along; color = ts_navy, linewidth = 4.5, label = "Model (reference)")
+
+# The drop from the gyre centre onto the shelf: a bracket per curve, its size above it
+function ts_drop_bracket!(ax, x, along, color)
+    top, bottom = along[ts_k_gyre], along[ts_k_shelf]
+    cap = 18.0   # km
+    linesegments!(ax, [Point2f(x, top), Point2f(x, bottom), Point2f(x - cap, top), Point2f(x + cap, top),
+                       Point2f(x - cap, bottom), Point2f(x + cap, bottom)]; color, linewidth = 3)
+    text!(ax, x, top; text = @sprintf("%.0f cm", top - bottom), align = (:center, :bottom), offset = (0, 6),
+          fontsize = 22, font = :bold, color = ts_navy)
+    return top - bottom
+end
+ts_drop_ref = ts_drop_bracket!(ax, ts_x_shelf + ts_drop_dx[1], ref.along, ts_navy)
+ts_drop_glorys = ts_has_glorys ? ts_drop_bracket!(ax, ts_x_shelf + ts_drop_dx[2], ts_glorys.along, ts_grey) : NaN
+
+# How far the reference is below GLORYS12 at the named places between the shelf and Baffin (both excluded)
+if ts_has_glorys
+    ts_gap = [ts_glorys.along[ts_k_at(x)] - ref.along[ts_k_at(x)] for (x, _) in ts_ticks[3:end-1]]
+    ts_x_mid = ts_ticks[clamp(4, 1, length(ts_ticks))][1]
+    ts_k_mid = ts_k_at(ts_x_mid)
+    text!(ax, ts_x_mid, minimum(filter(isfinite, [ref.along[ts_k_mid]; [ts[r[1]].along[ts_k_mid] for r in ts_map_twins]]));
+          text = @sprintf("model %.0f–%.0f cm low", minimum(ts_gap), maximum(ts_gap)), align = (:center, :top),
+          offset = (0, -14), fontsize = 21, color = ts_navy)
+end
+ts_ymax = maximum(filter(isfinite, vcat(ref.along, ts_has_glorys ? ts_glorys.along : Float64[])))
+ts_ymin = minimum(filter(isfinite, vcat(ref.along, ts_has_glorys ? ts_glorys.along : Float64[])))
+ylims!(ax, min(-3, ts_ymin - 2), ts_ymax + 8)
+axislegend(ax; position = :rt, labelsize = 19)
+save_slide("twin_story_head_slide_$ts_name", fig)
+@info @sprintf("Slide profile: drop gyre → shelf %.1f cm (reference), %.1f cm (GLORYS12)", ts_drop_ref, ts_drop_glorys)
+
+#####
 ##### Figure 3: where the line is, on the sea level it samples (reference and GLORYS12, same colour scale)
 #####
 
@@ -505,6 +569,27 @@ Colorbar(fig[1, ts_line_both ? 3 : 2], hm; label = "sea level − its northern-B
 Label(fig[0, :], "Monthly mean, $month_label: the line of the sea-level profile"; fontsize = 22)
 colgap!(fig.layout, 10)
 save_slide("twin_story_line_$ts_name", fig)
+
+# The map for the slide (twin_story_line_slide_<yyyy-mm>): the reference only, no title, larger place names (the
+# slide profile's names), short colour-bar label
+fig = Figure(size = (900, 900))
+ax = Axis(fig[1, 1]; aspect = DataAspect())
+hidedecorations!(ax); hidespines!(ax)
+heatmap!(ax, Float64.(land[ts_li, ts_lj]); colormap = [:white, :grey80], colorrange = (0, 1))
+hm = heatmap!(ax, ts_map_model; colormap = :viridis, colorrange = (-5, 40), nan_color = :transparent)
+ts_xs = [I[1] - first(ts_li) + 1 for I in ts_cells]
+ts_ys = [I[2] - first(ts_lj) + 1 for I in ts_cells]
+lines!(ax, ts_xs, ts_ys; color = :white, linewidth = 6)
+lines!(ax, ts_xs, ts_ys; color = :black, linewidth = 3, linestyle = :dash)
+for (label, I) in ts_tick_cells
+    x, y = I[1] - first(ts_li) + 1, I[2] - first(ts_lj) + 1
+    scatter!(ax, [x], [y]; color = :white, strokecolor = :black, strokewidth = 2.5, markersize = 18)
+    text!(ax, x, y; text = replace(get(ts_slide_tick_names, label, label), "\n" => " "), align = (:left, :bottom),
+          offset = (10, 8), fontsize = 24, font = :bold, color = :black, glowcolor = (:white, 0.9), glowwidth = 5)
+end
+Colorbar(fig[1, 2], hm; label = "sea level relative to Baffin (cm)", height = Relative(0.7))
+colgap!(fig.layout, 10)
+save_slide("twin_story_line_slide_$ts_name", fig)
 
 #####
 ##### Numbers
