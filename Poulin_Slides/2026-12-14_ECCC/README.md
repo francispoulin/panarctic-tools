@@ -21,6 +21,8 @@ model output directly (except `fig_domain_map.jl`, which reads GEBCO), so they r
 | `fig_title_ice_drift.jl` | `title_ice_drift_light`, `_dark` (slide 1: no text, transparent outside 65°N), `ice_drift_glorys_clean` (body slide): GLORYS12 mean ice drift Sep 2005 – Aug 2006, from the .jld2 `analysis/ice_drift.jl` wrote |
 | `fig_sea_ice.jl` | `sea_ice_regions` (slide 7): Kara / Nordic Seas / Amerasian Basin, extent vs NOAA/NSIDC CDR (model on the CDR's columns) and volume vs GLORYS12, monthly means, reference hindcast; `.md` with the numbers |
 | `fig_ice_drift_compare.jl` | `ice_drift_compare` (slide 8), `ice_drift_compare_caa` (slide 9: Archipelago zoom, 0–5 cm/s): model and GLORYS12 mean ice drift, Sep 2005 – Aug 2006, side by side on one colour scale, from the .jld2 of `analysis/ice_drift.jl --model`; `.md` with mean speeds |
+| `fig_twin_story.jl` | `twin_story_maps_<yyyy-mm>` (slide 15): the twins on the Arctic ice pack only (reference ≥ 15 % ice, north of 66°N), places labelled; ice speed and η minus its pack mean, reference and twin − reference; the head line drawn. `twin_story_head_<yyyy-mm>`: η along Beaufort Gyre → Parry Channel → northern Baffin Bay, relative to archipelago.jl's baffin_north box, one line per run, with each run's head. Reads model output (one month); `twin_story_month = Date(2004, 12)` |
+| `fig_twin_transports.jl` | `twin_transports` (slide 15): monthly Lancaster, Davis, Fram, Bering per run and GLORYS12, from each run's `arctic_budget_*.jld2`; `lancaster_head_conductance` (extra, replaces `slide11_lancaster.png`): head × conductance = outflow, model / GLORYS12, from each run's `archipelago.md` |
 | `make_all.jl` | Runs all of them |
 | `figures/` | The output |
 
