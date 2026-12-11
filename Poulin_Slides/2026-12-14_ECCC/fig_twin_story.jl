@@ -366,6 +366,57 @@ colgap!(fig.layout, 10); rowgap!(fig.layout, 6)
 ts_name = Dates.format(ts_month, "yyyy-mm")
 save_slide("twin_story_maps_$ts_name", fig)
 
+# The same maps for the slide (twin_story_maps_slide_<yyyy-mm>): short titles, a row label per row, one heading over
+# the differences, fewer place names in white with a dark outline, no caption (what each run is goes in the speaker
+# notes). Same runs, colour ranges and crop as above.
+const ts_short_title = Dict("reference" => "Reference", "airice" => "NEMO's drag\nC = 1.4 × 10⁻³",
+                            "pstar" => "Ice twice\nas strong", "airicemom" => "Half the wind\nstress on the ice")
+const ts_slide_places = [("Beaufort\nGyre", -148.0, 76.5), ("Canadian\nArchipelago", -103.0, 76.5),
+                         ("Baffin\nBay", -66.0, 72.5), ("Fram\nStrait", 0.0, 79.5), ("Siberia", 120.0, 70.0)]
+function ts_slide_map!(fig, r, c, title, field, colorrange, colormap)
+    ax = Axis(fig[r, c]; aspect = DataAspect(), title, titlesize = 26, titlegap = 8)
+    hidedecorations!(ax); hidespines!(ax)
+    heatmap!(ax, crop(Float64.(land)); colormap = [:white, :grey80], colorrange = (0, 1))
+    hm = heatmap!(ax, crop(field); colormap, colorrange, nan_color = :transparent)
+    return ax, hm
+end
+function ts_slide_places!(ax)
+    for (name, λ, φ) in ts_slide_places
+        I, _ = ts_nearest(λ, φ)
+        (I[1] in ts_irange && I[2] in ts_jrange) || continue
+        text!(ax, I[1] - first(ts_irange) + 1, I[2] - first(ts_jrange) + 1; text = name, align = (:center, :center),
+              fontsize = 19, font = :bold, color = :white, strokecolor = (:black, 0.85), strokewidth = 2)
+    end
+end
+fig = Figure(size = (440 * (1 + ntw) + 330, 980))
+hm_diff = nothing
+ax, hm = ts_slide_map!(fig, 1, 1, ts_short_title["reference"], on_pack(ref.speed), (0, 20), :viridis)
+ts_slide_places!(ax)
+Colorbar(fig[1, 2], hm; label = "cm/s", height = Relative(0.7), labelsize = 22, ticklabelsize = 18)
+for (c, r) in enumerate(ts_map_twins)
+    global hm_diff
+    _, hm_diff = ts_slide_map!(fig, 1, 2 + c, get(ts_short_title, r[1], r[1]), on_pack(ts[r[1]].speed .- ref.speed),
+                               (-ts_map_range, ts_map_range), Reverse(:RdBu))
+end
+isnothing(hm_diff) || Colorbar(fig[1, 3 + ntw], hm_diff; label = "change (cm/s)", height = Relative(0.7),
+                               labelsize = 22, ticklabelsize = 18)
+ax, hm = ts_slide_map!(fig, 2, 1, "", η_rel(ref), (-30, 30), Reverse(:RdBu))
+lines!(ax, [I[1] - first(ts_irange) + 1 for I in ts_cells], [I[2] - first(ts_jrange) + 1 for I in ts_cells];
+       color = :black, linewidth = 3, linestyle = :dash)
+Colorbar(fig[2, 2], hm; label = "cm", height = Relative(0.7), labelsize = 22, ticklabelsize = 18)
+for (c, r) in enumerate(ts_map_twins)
+    global hm_diff
+    _, hm_diff = ts_slide_map!(fig, 2, 2 + c, "", η_rel(ts[r[1]]) .- η_rel(ref), (-ts_map_range, ts_map_range),
+                               Reverse(:RdBu))
+end
+isnothing(hm_diff) || Colorbar(fig[2, 3 + ntw], hm_diff; label = "change (cm)", height = Relative(0.7),
+                               labelsize = 22, ticklabelsize = 18)
+Label(fig[1, 0], "Ice speed"; rotation = π / 2, fontsize = 28, font = :bold, tellheight = false)
+Label(fig[2, 0], "Sea level"; rotation = π / 2, fontsize = 28, font = :bold, tellheight = false)
+ntw > 0 && Label(fig[0, 3:2 + ntw], "Change from the reference"; fontsize = 26, font = :bold)
+colgap!(fig.layout, 12); rowgap!(fig.layout, 8)
+save_slide("twin_story_maps_slide_$ts_name", fig)
+
 #####
 ##### Figure 2: η along the head line
 #####
