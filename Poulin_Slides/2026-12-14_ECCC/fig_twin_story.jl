@@ -189,6 +189,122 @@ end
 ref = ts["reference"]   # with its head line and head
 
 #####
+##### GLORYS12 along the same line: monthly mean zos from its domain-wide daily files (analysis/download_glorys.jl,
+##### the files arctic_budget.jl reads), nearest GLORYS point to each model cell of the line; boxes as archipelago.jl
+#####
+
+using NumericalEarth
+using NumericalEarth.DataWrangling: BoundingBox, Metadatum, NCDatasets, metadata_path, default_download_directory
+using NumericalEarth.DataWrangling.GLORYS: GLORYSDaily, GLORYS_dataset_variable_names
+
+const ts_glorys_region = BoundingBox(longitude = (-180, 180), latitude = (43, 90))   # domain.jl's φ_south = 43
+const ts_glorys_dir = default_download_directory(GLORYSDaily())    # NUMERICALEARTH_DATA_DIRECTORY (ocean_setup)
+
+function ts_glorys_month()
+    days = Date(year(ts_month), month(ts_month), 1):Day(1):lastdayofmonth(ts_month)
+    total, n, lon, lat = nothing, 0, nothing, nothing
+    for d in days
+        path = metadata_path(Metadatum(:free_surface; dataset = GLORYSDaily(), date = DateTime(d), region = ts_glorys_region,
+                                       dir = ts_glorys_dir))
+        isfile(path) || (@warn "GLORYS zos not on disk for $d (skipped): $path"; continue)
+        NCDatasets.Dataset(path) do ds
+            var = ds[GLORYS_dataset_variable_names[:free_surface]]
+            data = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, 1] : var[:, :], NaN))
+            isnothing(lon) && (lon = Float64.(ds["longitude"][:]); lat = Float64.(ds["latitude"][:]))
+            total = isnothing(total) ? data : total .+ data
+        end
+        n += 1
+    end
+    n == 0 && return nothing
+    @info "GLORYS zos: $n days of $(Dates.format(ts_month, "u yyyy"))"
+    return (; lon, lat, η = 100 .* total ./ n, ndays = n)   # cm
+end
+
+# Value at the GLORYS point nearest (λ, φ), or the nearest wet one within 3 points
+function ts_glorys_at(g, λ, φ)
+    i, j = argmin(abs.(g.lon .- λ)), argmin(abs.(g.lat .- φ))
+    best, value = Inf, NaN
+    for di in -3:3, dj in -3:3
+        ii, jj = clamp(i + di, 1, length(g.lon)), clamp(j + dj, 1, length(g.lat))
+        isfinite(g.η[ii, jj]) || continue
+        d = hypot((g.lon[ii] - λ) * cosd(φ), g.lat[jj] - φ)
+        d < best && (best = d; value = g.η[ii, jj])
+    end
+    return value
+end
+
+function ts_glorys_box(g, b)
+    total = area = 0.0
+    for (j, φ) in enumerate(g.lat), (i, λ) in enumerate(g.lon)
+        (b[1][1] <= λ <= b[1][2] && b[2][1] <= φ <= b[2][2] && isfinite(g.η[i, j])) || continue
+        total += g.η[i, j] * cosd(φ); area += cosd(φ)
+    end
+    return total / area
+end
+
+#####
+##### The model's inverse barometer. The runs feel JRA55's air pressure, so their η carries the static response
+##### −(pᵃ − ⟨pᵃ⟩)/(ρ₀g) (about −1 cm per hPa); GLORYS's η does not (no pressure forcing). What drives the flow is
+##### η + pᵃ/(ρ₀g), so the model's profile is shown as that (relative to the Baffin box, ⟨pᵃ⟩ cancels): the same
+##### correction for every run (same weather), so twin − reference is unchanged. JRA55's 3-hourly sea-level pressure,
+##### the month's mean, nearest JRA55 point (1.25°: pressure is smooth).
+#####
+
+using Downloads: Downloads
+using NumericalEarth: MultiYearJRA55
+
+const ts_ρ₀g = 1026 * 9.81
+
+function ts_jra55_pressure_month()
+    metadatum = Metadatum(:sea_level_pressure; dataset = MultiYearJRA55(), date = DateTime(year(ts_month), month(ts_month), 1))
+    path = Downloads.download(metadatum)   # NumericalEarth's cache: only if missing
+    path = path isa AbstractVector ? first(path) : path
+    NCDatasets.NCDataset(path) do ds
+        λ, φ = Float64.(ds["lon"][:]), Float64.(ds["lat"][:])
+        times = DateTime.(ds["time"][:])
+        n = findall(t -> Date(year(t), month(t)) == ts_month, times)
+        isempty(n) && error("JRA55 $path has no times in $(Dates.format(ts_month, "u yyyy"))")
+        js = findall(>=(60), φ)
+        psl = Float64.(ds["psl"][:, first(js):last(js), first(n):last(n)])
+        @info "JRA55 pressure: $(length(n)) times of $(Dates.format(ts_month, "u yyyy")) from $path"
+        return (; lon = λ, lat = φ[first(js):last(js)], p = dropdims(sum(psl; dims = 3); dims = 3) ./ size(psl, 3))
+    end
+end
+ts_p = ts_jra55_pressure_month()
+ts_p_at(λ, φ) = ts_p.p[argmin(abs.(ts_p.lon .- mod(λ, 360))), argmin(abs.(ts_p.lat .- φ))]
+function ts_p_box(b)
+    total = area = 0.0
+    for (j, φ) in enumerate(ts_p.lat), (i, λ) in enumerate(ts_p.lon)
+        λ180 = mod(λ + 180, 360) - 180
+        (b[1][1] <= λ180 <= b[1][2] && b[2][1] <= φ <= b[2][2]) || continue
+        total += ts_p.p[i, j] * cosd(φ); area += cosd(φ)
+    end
+    return total / area
+end
+ts_pb = ts_p_box(ts_boxes.baffin_north)
+ts_ib_along = [100 * (ts_p_at(Λ[I], Φ[I]) - ts_pb) / ts_ρ₀g for I in ts_cells]   # cm, added to the model's η
+ts_ib_head  = 100 * (ts_p_box(ts_boxes.beaufort_east) - ts_pb) / ts_ρ₀g
+@info @sprintf("Inverse barometer: mean pressure Beaufort box − Baffin box = %.1f hPa, so the model's head gains %+.1f cm",
+               ts_ib_head * ts_ρ₀g / 1e4, ts_ib_head)
+for r in ts_shown
+    d = ts[r[1]]
+    ts[r[1]] = merge(d, (; along_raw = d.along, head_raw = d.head,
+                          along = d.along .+ ts_ib_along, head = d.head + ts_ib_head))
+end
+ref = ts["reference"]
+
+ts_glorys = let g = ts_glorys_month()
+    if isnothing(g)
+        @warn "No GLORYS zos for $(Dates.format(ts_month, "u yyyy")): the sea-level profile without GLORYS12"
+        nothing
+    else
+        ηb = ts_glorys_box(g, ts_boxes.baffin_north)
+        (; along = [ts_glorys_at(g, Λ[I], Φ[I]) - ηb for I in ts_cells],
+           head = ts_glorys_box(g, ts_boxes.beaufort_east) - ηb, ndays = g.ndays)
+    end
+end
+
+#####
 ##### Figure 1: maps
 #####
 
@@ -250,25 +366,34 @@ save_slide("twin_story_maps_$ts_name", fig)
 
 fig = Figure(size = (1500, 700))
 ax = Axis(fig[1, 1]; xlabel = "distance along the line (km)",
-          ylabel = "η − η(northern Baffin box) (cm)",
+          ylabel = "sea level − its northern-Baffin value (cm)",
           title = "Sea level from the Beaufort Gyre through Parry Channel to Baffin Bay, $month_label (monthly mean)")
 hlines!(ax, [0]; color = (:black, 0.3))
 for (x, _) in ts_ticks
     vlines!(ax, [x]; color = (:black, 0.15))
 end
+every = max(1, length(ts_distance) ÷ 12)
+if !isnothing(ts_glorys)
+    lines!(ax, ts_distance, ts_glorys.along; color = "#7f7f7f", linestyle = :dash, linewidth = 4, label = "GLORYS12")
+    scatter!(ax, ts_distance[1:every:end], ts_glorys.along[1:every:end]; color = "#7f7f7f", marker = :star5,
+             markersize = 16)
+end
 for (key, _, _, color, marker, linestyle) in ts_shown
     d = ts[key]
-    label = replace(ts_title[key], "\n" => " ") * @sprintf(": head %.1f cm", d.head)
+    label = replace(ts_title[key], "\n" => " ")
     lines!(ax, ts_distance, d.along; color, linestyle, linewidth = 3, label)
-    every = max(1, length(ts_distance) ÷ 12)
     scatter!(ax, ts_distance[1:every:end], d.along[1:every:end]; color, marker, markersize = 13)
 end
-ymax = maximum(maximum(filter(isfinite, ts[r[1]].along)) for r in ts_shown)
+ymax = maximum(vcat([maximum(filter(isfinite, ts[r[1]].along)) for r in ts_shown],
+                    isnothing(ts_glorys) ? Float64[] : [maximum(filter(isfinite, ts_glorys.along))]))
 for (x, label) in ts_ticks
     text!(ax, x, ymax; text = label, align = (:center, :bottom), fontsize = 15)
 end
 ylims!(ax, nothing, ymax * 1.25 + 1)
 axislegend(ax; position = :rt, labelsize = 16, merge = true)
+Label(fig[2, 1], "Model: η + pᵃ/(ρ₀g), its sea level without the inverse-barometer response to JRA55's pressure " *
+      @sprintf("(here %+.1f cm at the Beaufort box), as GLORYS12's η has none. ", ts_ib_head) *
+      "Each run's monthly mean; GLORYS12 at its point nearest each model cell"; fontsize = 15, tellwidth = false)
 save_slide("twin_story_head_$ts_name", fig)
 
 #####
@@ -279,7 +404,10 @@ io = IOBuffer()
 println(io, "# twin_story_$ts_name\n\nMonthly means of daily output, $month_label, model grid (7.5 km). Pack: reference ",
         "mean ice cover ≥ 15 %, north of 66°N. Head: area-weighted mean η over archipelago.jl's beaufort_east box ",
         "(135–122°W, 72–75°N) minus its baffin_north box (78–62°W, 74.5–77°N).\n")
-println(io, "| Run | folder | days | mean ice speed over the pack (cm/s) | head (cm) | head − reference (cm) |")
+# Along the line at the labelled places (nearest sample), relative to the Baffin box
+ts_tick_index = [(label, argmin(abs.(ts_distance .- x))) for (x, label) in ts_ticks]
+ts_at_ticks(along) = join([@sprintf("%.1f", along[k]) for (_, k) in ts_tick_index], " | ")
+println(io, "| Run | folder | days | mean ice speed over the pack (cm/s) | box head (cm) | box head − reference (cm) |")
 println(io, "|---|---|---|---|---|---|")
 for r in ts_shown
     key = r[1]
@@ -287,5 +415,16 @@ for r in ts_shown
     println(io, @sprintf("| %s | %s | %d | %.2f | %.1f | %+.1f |", replace(ts_title[key], "\n" => " "), d.folder,
                          d.ndays, d.ice_speed, d.head, d.head - ref.head))
 end
+isnothing(ts_glorys) ||
+    println(io, @sprintf("| GLORYS12 | – | %d | – | %.1f | %+.1f |", ts_glorys.ndays, ts_glorys.head, ts_glorys.head - ref.head))
+println(io, @sprintf("\nModel heads include the inverse-barometer correction η + pᵃ/(ρ₀g) (JRA55, %+.1f cm at the Beaufort box); ", ts_ib_head),
+        "without it: ", join([@sprintf("%s %.1f cm", replace(ts_title[r[1]], "\n" => " "), ts[r[1]].head_raw) for r in ts_shown], "; "), ".")
+println(io, "\nSea level − its Baffin-box value along the line (cm, model with the same correction) at the labelled places\n")
+println(io, "| Run | ", join([replace(l, "\n" => " ") for (l, _) in ts_tick_index], " | "), " |")
+println(io, "|---|", repeat("---|", length(ts_tick_index)))
+for r in ts_shown
+    println(io, "| ", replace(ts_title[r[1]], "\n" => " "), " | ", ts_at_ticks(ts[r[1]].along), " |")
+end
+isnothing(ts_glorys) || println(io, "| GLORYS12 | ", ts_at_ticks(ts_glorys.along), " |")
 write(joinpath(slides_figs, "twin_story_$ts_name.md"), String(take!(io)))
 print(read(joinpath(slides_figs, "twin_story_$ts_name.md"), String))
