@@ -208,7 +208,7 @@ function ts_label_places!(ax)
         I, _ = ts_nearest(λ, φ)
         (I[1] in ts_irange && I[2] in ts_jrange) || continue
         text!(ax, I[1] - first(ts_irange) + 1, I[2] - first(ts_jrange) + 1; text = name, align = (:center, :center),
-              fontsize = 14, color = :black, strokecolor = :white, strokewidth = 2)
+              fontsize = 15, font = :bold, color = :black)
     end
 end
 on_pack(field) = ifelse.(pack, field, NaN)
@@ -238,8 +238,8 @@ for (c, r) in enumerate(ts_twins)
     _, hm_diff = ts_map!(fig, 2, 2 + c, "", η_rel(ts[r[1]]) .- η_rel(ref), (-4, 4), Reverse(:RdBu))
 end
 isnothing(hm_diff) || Colorbar(fig[2, 3 + ntw], hm_diff; label = "twin − reference (cm)", height = Relative(0.75))
-Label(fig[0, 1:2 + ntw], "Monthly means, $month_label, where the reference has ≥ 15 % ice; every run starts from GLORYS12 " *
-      "on 1 Sep 2004 and differs from the reference in one setting (dashed: the head line)"; fontsize = 20)
+Label(fig[0, 1:3 + ntw], "Monthly means, $month_label, where the reference has ≥ 15 % ice. Every run starts from GLORYS12 " *
+      "on 1 Sep 2004 and differs from the reference in one setting.\nDashed: the line of the sea-level profile"; fontsize = 18)
 colgap!(fig.layout, 10); rowgap!(fig.layout, 6)
 ts_name = Dates.format(ts_month, "yyyy-mm")
 save_slide("twin_story_maps_$ts_name", fig)
