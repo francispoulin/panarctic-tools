@@ -13,7 +13,9 @@
 include(joinpath(@__DIR__, "common.jl"))
 using JLD2
 
-const si_run_dir    = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-ne-glorys/output/hindcast_2004_2006_nemo_nz100_core_prc"
+# The run: the talk's reference hindcast (250) by default; another with sea_ice_run_dir = "/path/to/run" before the include
+const si_run_dir    = isdefined(Main, :sea_ice_run_dir) ? Main.sea_ice_run_dir :
+                      "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-098/output/hindcast_2004_2006_7p5km_nz50_albedo_ib_cd1e-3"
 const si_glorys_dir = "/mnt/autofs/bow.math/scratch/fpoulin/ocean_data/validation/GLORYS/sea_ice/pan"
 const si_regions    = [("KARA", "Kara Sea", "extent right"), ("NRDS", "Nordic Seas", "too much ice"),
                        ("AMBA", "Amerasian Basin", "thinning")]

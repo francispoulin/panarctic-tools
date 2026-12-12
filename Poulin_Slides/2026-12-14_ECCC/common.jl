@@ -37,7 +37,9 @@ function find_runs()
             Δ  = run_spacing(name)
             nz = run_levels(name, kind)
             label = kind == "twin" ? "$(spacing_text(Δ)) km twin" : "$(spacing_text(Δ)) km, $nz levels"
-            push!(runs, (; name, folder, kind, spacing = Δ, levels = nz, label))
+            label = get(source, "label", label)    # a source may name its run (runs.toml)
+            color = get(source, "color", "")       # and give it its own colour
+            push!(runs, (; name, folder, kind, spacing = Δ, levels = nz, label, color))
         end
     end
     @info "Runs found:\n" * join(["  $(r.label): $(r.folder)" for r in runs], "\n")
@@ -194,8 +196,9 @@ spacing_color(Δ) = get(spacing_colors, Float64(Δ), "#56B4E9")
 # A run's colour: its spacing's, half-way to white for 100 levels when the same spacing also has a 50-level run
 # (10 km: dark green 50 levels, light green 100 levels)
 function run_color(r, runs)
+    isempty(get(r, :color, "")) || return Makie.to_color(r.color)
     base = Makie.to_color(spacing_color(r.spacing))
-    twin = any(o -> o.spacing == r.spacing && o.levels != r.levels, runs)
+    twin = any(o -> o.spacing == r.spacing && o.levels != r.levels && isempty(get(o, :color, "")), runs)
     (twin && r.levels == 100) || return base
     return RGBAf(0.5 + 0.5 * base.r, 0.5 + 0.5 * base.g, 0.5 + 0.5 * base.b, 1)
 end

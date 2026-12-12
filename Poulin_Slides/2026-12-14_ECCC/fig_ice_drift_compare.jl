@@ -29,6 +29,10 @@ const idc_roots = ["/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-ne-g
 
 function idc_find()
     isdefined(Main, :ice_drift_compare_file) && return Main.ice_drift_compare_file
+    for root in idc_roots     # the talk's reference run (runs.toml) first
+        f = joinpath(root, slides_setup["reference_run"], idc_name)
+        isfile(f) && return f
+    end
     for root in idc_roots
         isdir(root) || continue
         for run in readdir(root; join = true)

@@ -5,8 +5,9 @@
 # needed report (tsubouchi_comparison.md, eddy_energy_<from>_<to>.md) is skipped with a warning, so the figures can
 # be remade as runs finish: rerun make_all.jl.
 
-# The reference run of the talk (Francis, 7 Dec): its folder name
-reference_run = "hindcast_2004_2006_nemo_nz100_core_prc"
+# The reference run of the talk: its folder name. Since 12 Dec the 7.5 km hindcast with the fixes (250), the control of
+# every twin; before, the PRC hindcast (hindcast_2004_2006_nemo_nz100_core_prc, Francis, 7 Dec)
+reference_run = "hindcast_2004_2006_7p5km_nz50_albedo_ib_cd1e-3"
 
 [paths]
 # The PanArcticShenanigans worktree whose project the scripts run in (domain.jl, sections.toml)
@@ -15,6 +16,15 @@ repo = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-figures"
 gebco_dir = "/mnt/autofs/bow.math/scratch/fpoulin/ocean_data/GEBCO"
 # A gateway report with GLORYS on Tsubouchi et al.'s blocks (Sep 2005 – Aug 2006): the test-098 CORE hindcast's
 glorys_report = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-098/output/hindcast_2004_2006_nemo_nz100_core/tsubouchi_comparison.md"
+
+[[sources]]
+# The reference hindcast (250): 7.5 km nz50 with the albedo fix, the inverse barometer and NEMO's bottom drag (1e-3).
+# Its own label and colour (deck navy), since the PRC 7.5 km nz50 run has the same spacing and levels
+root    = "/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-098/output"
+pattern = "^hindcast_2004_2006_7p5km_nz50_albedo_ib_cd1e-3$"
+kind    = "hindcast"
+label   = "7.5 km, 50 levels, with fixes"
+color   = "#1F2A44"
 
 [[sources]]
 # The PR C hindcasts on pelee (15 km nz100 = PRC, 10 km nz100 and nz50, 7.5 km nz50, 15 km nz50)
