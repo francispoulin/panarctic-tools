@@ -28,7 +28,8 @@ const tt_runs = [
      "#0072B2", :rect, :dash),
     ("pstar", "P* = 4 × 10⁴ N/m²", ["sep2004_122d_7p5km_nz50_albedo_ib_cd1e-3_pstar4e4"], "#E69F00", :diamond, :dot),
     ("airicemom", "wind stress on ice halved", ["sep2004_122d_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3",
-      "dec2004_apr2005_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3"],
+      "dec2004_apr2005_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3",
+      "apr2005_aug2006_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3"],
      "#D55E00", :utriangle, :dashdot)]
 const tt_glorys = ("GLORYS12", "#7f7f7f", :star5, :dash)
 const tt_sections = [("lancaster_sound", "Lancaster Sound"), ("davis_strait", "Davis Strait"),

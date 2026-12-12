@@ -40,7 +40,8 @@ const ts_runs = [
      ["sep2004_122d_7p5km_nz50_albedo_ib_cd1e-3_pstar4e4"], "#E69F00", :diamond, :dot),
     ("airicemom", "wind stress on ice halved\n(momentum C = 0.8 × 10⁻³ only)",
      ["sep2004_122d_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3",
-      "dec2004_apr2005_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3"], "#D55E00", :utriangle, :dashdot)]
+      "dec2004_apr2005_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3",
+      "apr2005_aug2006_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3"], "#D55E00", :utriangle, :dashdot)]
 
 # archipelago.jl's sea-level boxes (longitude range, latitude range)
 const ts_boxes = (beaufort_east = ((-135.0, -122.0), (72.0, 75.0)), baffin_north = ((-78.0, -62.0), (74.5, 77.0)))
