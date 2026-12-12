@@ -30,7 +30,8 @@ const tt_runs = [
     ("airicemom", "wind stress on ice halved", ["sep2004_122d_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3",
       "dec2004_apr2005_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3",
       "apr2005_aug2006_7p5km_nz50_albedo_ib_cd1e-3_airicemom0p8e-3"],
-     "#D55E00", :utriangle, :dashdot)]
+     "#D55E00", :utriangle, :dashdot),
+    ("noise", "noise: C + 0.01 % (258)", ["sep2004_apr2005_7p5km_nz50_albedo_ib_cd1e-3_noise"], "#999999", :xcross, :dot)]
 const tt_glorys = ("GLORYS12", "#7f7f7f", :star5, :dash)
 const tt_sections = [("lancaster_sound", "Lancaster Sound"), ("davis_strait", "Davis Strait"),
                      ("fram_strait", "Fram Strait"), ("bering_strait", "Bering Strait")]
