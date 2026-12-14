@@ -373,10 +373,10 @@ save_slide("twin_story_maps_$ts_name", fig)
 # notes). Same runs, colour ranges and crop as above.
 const ts_short_title = Dict("reference" => "Reference", "airice" => "NEMO's drag\nC = 1.4 × 10⁻³",
                             "pstar" => "Ice twice\nas strong", "airicemom" => "Half the wind\nstress on the ice")
-const ts_slide_places = [("Beaufort\nGyre", -148.0, 76.5), ("Canadian\nArchipelago", -103.0, 76.5),
-                         ("Baffin\nBay", -66.0, 72.5), ("Fram\nStrait", 0.0, 79.5), ("Siberia", 120.0, 70.0)]
+const ts_slide_places = [("Beaufort\nGyre", -148.0, 76.5), ("Archipelago", -103.0, 76.5),
+                         ("Fram\nStrait", 0.0, 79.5), ("Siberia", 120.0, 70.0)]
 function ts_slide_map!(fig, r, c, title, field, colorrange, colormap)
-    ax = Axis(fig[r, c]; aspect = DataAspect(), title, titlesize = 26, titlegap = 8)
+    ax = Axis(fig[r, c]; aspect = DataAspect(), title, titlesize = 30, titlegap = 8)
     hidedecorations!(ax); hidespines!(ax)
     heatmap!(ax, crop(Float64.(land)); colormap = [:white, :grey80], colorrange = (0, 1))
     hm = heatmap!(ax, crop(field); colormap, colorrange, nan_color = :transparent)
@@ -387,35 +387,44 @@ function ts_slide_places!(ax)
         I, _ = ts_nearest(λ, φ)
         (I[1] in ts_irange && I[2] in ts_jrange) || continue
         text!(ax, I[1] - first(ts_irange) + 1, I[2] - first(ts_jrange) + 1; text = name, align = (:center, :center),
-              fontsize = 19, font = :bold, color = :white, strokecolor = (:black, 0.85), strokewidth = 2)
+              fontsize = 24, font = :bold, color = :white, strokecolor = (:black, 0.85), strokewidth = 2.5)
     end
 end
-fig = Figure(size = (440 * (1 + ntw) + 330, 980))
+# Colour ranges of the differences on the slide, one per row (ice speed cm/s, sea level cm):
+# twin_story_maps_slide_range = (8, 8) before the include; default (8, 8), wider than the extras' ±4 so the
+# half-stress twin does not saturate. Column titles in each run's colour (as its bars and lines on the other slides);
+# the reference's title in the deck's navy (its colour on the gateway and profile slides).
+ts_slide_range = isdefined(Main, :twin_story_maps_slide_range) ? Float64.(Tuple(Main.twin_story_maps_slide_range)) : (8.0, 8.0)
+ts_slide_navy = "#1F2A44"
+ts_cb(fig, pos, hm, label, ticks) = Colorbar(fig[pos...], hm; label, ticks, height = Relative(0.75), labelsize = 28,
+                                             ticklabelsize = 24, width = 22)
+ts_sym_ticks(m) = (t = m / 2; [-m, -t, 0, t, m])
+fig = Figure(size = (440 * (1 + ntw) + 360, 1000))
 hm_diff = nothing
 ax, hm = ts_slide_map!(fig, 1, 1, ts_short_title["reference"], on_pack(ref.speed), (0, 20), :viridis)
+ax.titlecolor = ts_slide_navy
 ts_slide_places!(ax)
-Colorbar(fig[1, 2], hm; label = "cm/s", height = Relative(0.7), labelsize = 22, ticklabelsize = 18)
+ts_cb(fig, (1, 2), hm, "ice speed (cm/s)", [0, 5, 10, 15, 20])
 for (c, r) in enumerate(ts_map_twins)
     global hm_diff
-    _, hm_diff = ts_slide_map!(fig, 1, 2 + c, get(ts_short_title, r[1], r[1]), on_pack(ts[r[1]].speed .- ref.speed),
-                               (-ts_map_range, ts_map_range), Reverse(:RdBu))
+    ax_t, hm_diff = ts_slide_map!(fig, 1, 2 + c, get(ts_short_title, r[1], r[1]), on_pack(ts[r[1]].speed .- ref.speed),
+                                  (-ts_slide_range[1], ts_slide_range[1]), Reverse(:RdBu))
+    ax_t.titlecolor = r[4]
 end
-isnothing(hm_diff) || Colorbar(fig[1, 3 + ntw], hm_diff; label = "change (cm/s)", height = Relative(0.7),
-                               labelsize = 22, ticklabelsize = 18)
+isnothing(hm_diff) || ts_cb(fig, (1, 3 + ntw), hm_diff, "change (cm/s)\nblue = slower", ts_sym_ticks(ts_slide_range[1]))
 ax, hm = ts_slide_map!(fig, 2, 1, "", η_rel(ref), (-30, 30), Reverse(:RdBu))
 lines!(ax, [I[1] - first(ts_irange) + 1 for I in ts_cells], [I[2] - first(ts_jrange) + 1 for I in ts_cells];
        color = :black, linewidth = 3, linestyle = :dash)
-Colorbar(fig[2, 2], hm; label = "cm", height = Relative(0.7), labelsize = 22, ticklabelsize = 18)
+ts_cb(fig, (2, 2), hm, "sea level (cm)", [-30, -15, 0, 15, 30])
 for (c, r) in enumerate(ts_map_twins)
     global hm_diff
-    _, hm_diff = ts_slide_map!(fig, 2, 2 + c, "", η_rel(ts[r[1]]) .- η_rel(ref), (-ts_map_range, ts_map_range),
+    _, hm_diff = ts_slide_map!(fig, 2, 2 + c, "", η_rel(ts[r[1]]) .- η_rel(ref), (-ts_slide_range[2], ts_slide_range[2]),
                                Reverse(:RdBu))
 end
-isnothing(hm_diff) || Colorbar(fig[2, 3 + ntw], hm_diff; label = "change (cm)", height = Relative(0.7),
-                               labelsize = 22, ticklabelsize = 18)
-Label(fig[1, 0], "Ice speed"; rotation = π / 2, fontsize = 28, font = :bold, tellheight = false)
-Label(fig[2, 0], "Sea level"; rotation = π / 2, fontsize = 28, font = :bold, tellheight = false)
-ntw > 0 && Label(fig[0, 3:2 + ntw], "Change from the reference"; fontsize = 26, font = :bold)
+isnothing(hm_diff) || ts_cb(fig, (2, 3 + ntw), hm_diff, "change (cm)\nred = higher", ts_sym_ticks(ts_slide_range[2]))
+Label(fig[1, 0], "Ice speed"; rotation = π / 2, fontsize = 30, font = :bold, tellheight = false)
+Label(fig[2, 0], "Sea level"; rotation = π / 2, fontsize = 30, font = :bold, tellheight = false)
+ntw > 0 && Label(fig[0, 3:2 + ntw], "Change from the reference"; fontsize = 30, font = :bold)
 colgap!(fig.layout, 12); rowgap!(fig.layout, 8)
 save_slide("twin_story_maps_slide_$ts_name", fig)
 
@@ -467,7 +476,9 @@ const ts_slide_tick_names = Dict("Beaufort\nGyre" => "Beaufort\nGyre", "Beaufort
                                  "M'Clure\nStrait" => "M'Clure\nStrait", "Viscount\nMelville" => "Viscount\nMelville",
                                  "Barrow\nStrait" => "Barrow\nStrait", "Lancaster\nSound" => "Lancaster\nSound",
                                  "Baffin\nbox" => "Baffin\nBay")
-ts_navy, ts_grey = "#1F2A44", "#8C8C8C"
+# The gateway slide's colours (runs.toml, common.jl): reference navy, GLORYS12 grey; GLORYS12's numbers in a darker
+# grey so they read on a slide
+ts_navy, ts_grey, ts_grey_text = "#1F2A44", glorys_c, "#555555"
 ts_drop_dx = isdefined(Main, :twin_story_drop_dx) ? Main.twin_story_drop_dx : (60.0, 230.0)
 ts_k_at(x) = argmin(abs.(ts_distance .- x))
 ts_k_gyre, ts_k_shelf = ts_k_at(ts_ticks[1][1]), ts_k_at(ts_ticks[2][1])
@@ -476,7 +487,7 @@ ts_x_shelf = ts_distance[ts_k_shelf]
 fig = Figure(size = (1500, 760))
 ax = Axis(fig[1, 1]; ylabel = "sea level relative to Baffin (cm)",
           xticks = ([x for (x, _) in ts_ticks], [get(ts_slide_tick_names, l, l) for (_, l) in ts_ticks]),
-          xgridvisible = true, xgridcolor = (:black, 0.08), xticklabelsize = 20)
+          xgridvisible = true, xgridcolor = (:black, 0.08), xticklabelsize = 22, yticklabelsize = 22, ylabelsize = 24)
 hlines!(ax, [0]; color = (:black, 0.3))
 ts_has_glorys = !isnothing(ts_glorys)
 if ts_has_glorys     # the reference's deficit downstream of the shelf
@@ -491,24 +502,30 @@ for r in ts_head_twins
            label = replace(get(ts_short_title, r[1], r[1]), "\n" => " "))
 end
 ts_has_glorys && lines!(ax, ts_distance, ts_glorys.along; color = ts_grey, linewidth = 4, label = "GLORYS12")
-lines!(ax, ts_distance, ref.along; color = ts_navy, linewidth = 4.5, label = "Model (reference)")
+lines!(ax, ts_distance, ref.along; color = ts_navy, linewidth = 4.5, label = "Model, 7.5 km (reference)")
 
 # The drop from the gyre centre onto the shelf: a bracket per curve, its size above it
-function ts_drop_bracket!(ax, x, along, color)
+function ts_drop_bracket!(ax, x, along, color, textcolor)
     top, bottom = along[ts_k_gyre], along[ts_k_shelf]
     cap = 18.0   # km
     linesegments!(ax, [Point2f(x, top), Point2f(x, bottom), Point2f(x - cap, top), Point2f(x + cap, top),
                        Point2f(x - cap, bottom), Point2f(x + cap, bottom)]; color, linewidth = 3)
     text!(ax, x, top; text = @sprintf("%.0f cm", top - bottom), align = (:center, :bottom), offset = (0, 6),
-          fontsize = 22, font = :bold, color = ts_navy)
+          fontsize = 24, font = :bold, color = textcolor)
     return top - bottom
 end
-ts_drop_ref = ts_drop_bracket!(ax, ts_x_shelf + ts_drop_dx[1], ref.along, ts_navy)
-ts_drop_glorys = ts_has_glorys ? ts_drop_bracket!(ax, ts_x_shelf + ts_drop_dx[2], ts_glorys.along, ts_grey) : NaN
+ts_drop_ref = ts_drop_bracket!(ax, ts_x_shelf + ts_drop_dx[1], ref.along, ts_navy, ts_navy)
+ts_drop_glorys = ts_has_glorys ? ts_drop_bracket!(ax, ts_x_shelf + ts_drop_dx[2], ts_glorys.along, ts_grey, ts_grey_text) : NaN
 
 # How far the reference is below GLORYS12 at the named places between the shelf and Baffin (both excluded)
+# The "model a–b cm low" label inside the plot: off by default (it overlapped the curves; the slide's bullet says it);
+# twin_story_head_slide_gap_label = true before the include draws it. The range is printed either way.
+ts_gap_label = isdefined(Main, :twin_story_head_slide_gap_label) && Main.twin_story_head_slide_gap_label
 if ts_has_glorys
     ts_gap = [ts_glorys.along[ts_k_at(x)] - ref.along[ts_k_at(x)] for (x, _) in ts_ticks[3:end-1]]
+    @info @sprintf("Slide profile: reference below GLORYS12 by %.1f–%.1f cm between the shelf and Baffin", minimum(ts_gap), maximum(ts_gap))
+end
+if ts_has_glorys && ts_gap_label
     ts_x_mid = ts_ticks[clamp(4, 1, length(ts_ticks))][1]
     ts_k_mid = ts_k_at(ts_x_mid)
     text!(ax, ts_x_mid, minimum(filter(isfinite, [ref.along[ts_k_mid]; [ts[r[1]].along[ts_k_mid] for r in ts_head_twins]]));
@@ -518,7 +535,7 @@ end
 ts_ymax = maximum(filter(isfinite, vcat(ref.along, ts_has_glorys ? ts_glorys.along : Float64[])))
 ts_ymin = minimum(filter(isfinite, vcat(ref.along, ts_has_glorys ? ts_glorys.along : Float64[])))
 ylims!(ax, min(-3, ts_ymin - 2), ts_ymax + 8)
-axislegend(ax; position = :rt, labelsize = 19)
+axislegend(ax; position = :rt, labelsize = 22)
 save_slide("twin_story_head_slide_$(ts_name)$(isempty(ts_head_twins) ? "_notwins" : "")", fig)
 @info @sprintf("Slide profile: drop gyre → shelf %.1f cm (reference), %.1f cm (GLORYS12)", ts_drop_ref, ts_drop_glorys)
 
