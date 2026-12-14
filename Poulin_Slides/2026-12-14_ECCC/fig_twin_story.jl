@@ -483,7 +483,10 @@ if ts_has_glorys     # the reference's deficit downstream of the shelf
     ts_ks = ts_k_shelf:length(ts_distance)
     band!(ax, ts_distance[ts_ks], ref.along[ts_ks], ts_glorys.along[ts_ks]; color = (ts_navy, 0.10))
 end
-for r in ts_map_twins
+# twin_story_head_slide_twins = false before the include: the reference and GLORYS12 only (the observation, before the
+# hypothesis); default true (the twins too)
+ts_head_twins = (isdefined(Main, :twin_story_head_slide_twins) ? Main.twin_story_head_slide_twins : true) ? ts_map_twins : []
+for r in ts_head_twins
     lines!(ax, ts_distance, ts[r[1]].along; color = r[4], linewidth = 2, linestyle = r[6],
            label = replace(get(ts_short_title, r[1], r[1]), "\n" => " "))
 end
@@ -508,7 +511,7 @@ if ts_has_glorys
     ts_gap = [ts_glorys.along[ts_k_at(x)] - ref.along[ts_k_at(x)] for (x, _) in ts_ticks[3:end-1]]
     ts_x_mid = ts_ticks[clamp(4, 1, length(ts_ticks))][1]
     ts_k_mid = ts_k_at(ts_x_mid)
-    text!(ax, ts_x_mid, minimum(filter(isfinite, [ref.along[ts_k_mid]; [ts[r[1]].along[ts_k_mid] for r in ts_map_twins]]));
+    text!(ax, ts_x_mid, minimum(filter(isfinite, [ref.along[ts_k_mid]; [ts[r[1]].along[ts_k_mid] for r in ts_head_twins]]));
           text = @sprintf("model %.0f–%.0f cm low", minimum(ts_gap), maximum(ts_gap)), align = (:center, :top),
           offset = (0, -14), fontsize = 21, color = ts_navy)
 end
@@ -516,7 +519,7 @@ ts_ymax = maximum(filter(isfinite, vcat(ref.along, ts_has_glorys ? ts_glorys.alo
 ts_ymin = minimum(filter(isfinite, vcat(ref.along, ts_has_glorys ? ts_glorys.along : Float64[])))
 ylims!(ax, min(-3, ts_ymin - 2), ts_ymax + 8)
 axislegend(ax; position = :rt, labelsize = 19)
-save_slide("twin_story_head_slide_$ts_name", fig)
+save_slide("twin_story_head_slide_$(ts_name)$(isempty(ts_head_twins) ? "_notwins" : "")", fig)
 @info @sprintf("Slide profile: drop gyre → shelf %.1f cm (reference), %.1f cm (GLORYS12)", ts_drop_ref, ts_drop_glorys)
 
 #####
