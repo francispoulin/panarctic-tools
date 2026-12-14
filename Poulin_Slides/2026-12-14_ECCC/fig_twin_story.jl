@@ -374,7 +374,7 @@ save_slide("twin_story_maps_$ts_name", fig)
 const ts_short_title = Dict("reference" => "Reference", "airice" => "NEMO's drag\nC = 1.4 × 10⁻³",
                             "pstar" => "Ice twice as strong\nP* = 4 × 10⁴ N/m²", "airicemom" => "Half the wind stress\nC = 0.8 × 10⁻³")
 const ts_slide_places = [("Beaufort\nGyre", -148.0, 76.5), ("Archipelago", -103.0, 76.5),
-                         ("Fram\nStrait", 0.0, 79.5), ("Siberia", 120.0, 70.0)]
+                         ("Fram\nStrait", 0.0, 79.5), ("Siberia", 125.0, 74.0)]
 function ts_slide_map!(fig, r, c, title, field, colorrange, colormap)
     ax = Axis(fig[r, c]; aspect = DataAspect(), title, titlesize = 40, titlegap = 10)
     hidedecorations!(ax); hidespines!(ax)
@@ -492,7 +492,7 @@ hlines!(ax, [0]; color = (:black, 0.3))
 ts_has_glorys = !isnothing(ts_glorys)
 if ts_has_glorys     # the reference's deficit downstream of the shelf
     ts_ks = ts_k_shelf:length(ts_distance)
-    band!(ax, ts_distance[ts_ks], ref.along[ts_ks], ts_glorys.along[ts_ks]; color = (ts_navy, 0.10))
+    band!(ax, ts_distance[ts_ks], ref.along[ts_ks], max.(ref.along[ts_ks], ts_glorys.along[ts_ks]); color = (ts_navy, 0.10))
 end
 # twin_story_head_slide_twins = false before the include: the reference and GLORYS12 only (the observation, before the
 # hypothesis); default true (the twins too)
@@ -598,16 +598,19 @@ fig = Figure(size = (900, 900))
 ax = Axis(fig[1, 1]; aspect = DataAspect())
 hidedecorations!(ax); hidespines!(ax)
 heatmap!(ax, Float64.(land[ts_li, ts_lj]); colormap = [:white, :grey80], colorrange = (0, 1))
-hm = heatmap!(ax, ts_map_model; colormap = :viridis, colorrange = (-5, 40), nan_color = :transparent)
+ts_line_top = 5 * ceil(maximum(filter(isfinite, ts_map_model)) / 5)
+hm = heatmap!(ax, ts_map_model; colormap = :viridis, colorrange = (-5, max(40, min(ts_line_top, 50))), nan_color = :transparent)
 ts_xs = [I[1] - first(ts_li) + 1 for I in ts_cells]
 ts_ys = [I[2] - first(ts_lj) + 1 for I in ts_cells]
 lines!(ax, ts_xs, ts_ys; color = :white, linewidth = 6)
 lines!(ax, ts_xs, ts_ys; color = :black, linewidth = 3, linestyle = :dash)
-for (label, I) in ts_tick_cells
+for (k, (label, I)) in enumerate(ts_tick_cells)
     x, y = I[1] - first(ts_li) + 1, I[2] - first(ts_lj) + 1
     scatter!(ax, [x], [y]; color = :white, strokecolor = :black, strokewidth = 2.5, markersize = 18)
-    text!(ax, x, y; text = replace(get(ts_slide_tick_names, label, label), "\n" => " "), align = (:left, :bottom),
-          offset = (12, 10), fontsize = 36, font = :bold, color = :black, glowcolor = (:white, 0.9), glowwidth = 6)
+    right_edge = k >= length(ts_tick_cells) - 1     # Lancaster Sound, Baffin Bay: label to the left
+    text!(ax, x, y; text = replace(get(ts_slide_tick_names, label, label), "\n" => " "),
+          align = right_edge ? (:right, :top) : (:left, :bottom),
+          offset = right_edge ? (-14, -10) : (12, 10), fontsize = 36, font = :bold, color = :black, glowcolor = (:white, 0.9), glowwidth = 6)
 end
 Colorbar(fig[1, 2], hm; label = "sea level relative to Baffin (cm)", height = Relative(0.75), labelsize = 34,
          ticklabelsize = 30, width = 26)
