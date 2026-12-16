@@ -2,7 +2,10 @@
 #
 # A moving cyclone deforms a 512 km box of 0.3 m ice over 2 days; viscous-plastic models make linear kinematic
 # features (LKFs). The paper compares A, B, C, CD grids at 8, 4 and 2 km (Gascoigne, MITgcm, CICE, FESOM, ICON).
-# Its results are mostly figures: shear deformation maps at day 2, and LKF counts by grid and resolution (Fig. 4).
+# Its results are mostly figures: shear deformation maps at day 2 (Fig. 6), LKF counts (Fig. 4) and total LKF length
+# (Fig. 5). Their C-grid model (MITgcm, JFNK), read off Figs. 4–5: ~10 / ~30 / ~51 LKFs and ~1600 / ~3600 / ~5000
+# total length at 8 / 4 / 2 km; B-grid (CICE) ~13 / ~24 / ~72. Fields and their LKF detection script: Mendeley Data,
+# doi:10.17632/kj58y3sdtk.1.
 # What we can compare: ClimaSeaIce is a C-grid model, so its deformation maps and LKF counts should look like the
 # paper's C-grid (MITgcm, converged JFNK) and B-grid results at the same spacing, and the 2 km run should look like
 # their 4 km CD runs or better than their 8 km ones (their main finding: CD resolves ~2× the LKFs of A/B/C).
@@ -18,9 +21,8 @@
 #   paper's mEVP runs (FESOM, ICON): 100 subcycles, α = β = 300–2000
 #
 # Open points:
-#   - m₀: the arXiv text gives 51.2 km, but its prose says the cyclone starts at the centre of the domain, and
-#     ClimaSeaIce's own version of this test (examples/ice_advected_by_anticyclone.jl) starts it at 256 km. 256 km
-#     here (MEHLMANN_START_KM to change); to check against the JAMES version.
+#   - m₀ = 256 km (the JAMES version, eq. 11; the arXiv preprint printed 51.2 km). The JAMES wind (v_max = 30/e m/s,
+#     s = (e/100) exp(−r/100 km)) is the same field as the preprint's (15 m/s, exp(−0.01 r)/50).
 #   - The sea-surface tilt term (geostrophic with the ocean current) is left out: ρ_i h f |v_o| ≈ 4e-4 N m⁻², under
 #     1 % of the wind stress.
 #   - Advection: ClimaSeaIce's default (printed); the paper's models use different schemes too.
