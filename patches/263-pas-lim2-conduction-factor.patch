@@ -1,0 +1,227 @@
+From 46345e91cd876459609f0df545997d98e719e8be Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 13:39:50 -0500
+Subject: [PATCH] 263: LIM2's sub-grid conduction factor G(h_e) ([sea_ice]
+ conduction_factor = "lim2")
+
+Fichefet & Morales Maqueda (1997): the snow + ice column's thermal resistance divided by
+G = 1 + ln(2 h_e / (e eps)) / 2 (G = 1 below h_e = e eps / 2, eps = 0.1 m), through
+ClimaSeaIce's itd_shape on both ConductiveFluxes. Default off. Config
+config_sep2005_15km_nz50_ice_lim2g.toml (the ice_budget control plus the factor);
+smoke test config turns it on too.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ README.md                               |  2 +-
+ config_sep2005_15km_nz50_ice_lim2g.toml | 69 +++++++++++++++++++++++++
+ config_smoke_test_sea_ice_physics.toml  |  1 +
+ panarctic.jl                            | 20 +++++--
+ sea_ice_conduction_factor.jl            | 43 +++++++++++++++
+ 5 files changed, 129 insertions(+), 6 deletions(-)
+ create mode 100644 config_sep2005_15km_nz50_ice_lim2g.toml
+ create mode 100644 sea_ice_conduction_factor.jl
+
+diff --git a/README.md b/README.md
+index 59acf2e..65aa3e7 100644
+--- a/README.md
++++ b/README.md
+@@ -46,7 +46,7 @@ Vertical mixing is CATKE by default. `[ocean] vertical_mixing_closure = "NEMO"`
+ 
+ The turbulent air–sea and air–ice fluxes are NumericalEarth's (Monin–Obukhov similarity) by default; `[ocean] air_sea_fluxes = "core"` and `[sea_ice] air_ice_fluxes = "core"` use the CORE bulk formulae of Large & Yeager instead, as GLORYS12 and OMIP-2 do (see `panarctic.jl`).
+ 
+-The sea ice's salinity, ice–ocean drag, compressive strength, EVP settings, conductivities and albedo can be set in `[sea_ice]`; the defaults are NumericalEarth's and ClimaSeaIce's, and `panarctic.jl` lists GLORYS12's LIM2 values next to them. Two options from LIM2 that need code of their own are in [`sea_ice_lim2.jl`](sea_ice_lim2.jl): `lead_closing_thickness` and `ice_ocean_heat_flux = "lim2"`.
++The sea ice's salinity, ice–ocean drag, compressive strength, EVP settings, conductivities and albedo can be set in `[sea_ice]`; the defaults are NumericalEarth's and ClimaSeaIce's, and `panarctic.jl` lists GLORYS12's LIM2 values next to them. Two options from LIM2 that need code of their own are in [`sea_ice_lim2.jl`](sea_ice_lim2.jl): `lead_closing_thickness` and `ice_ocean_heat_flux = "lim2"`. A third, `conduction_factor = "lim2"` (LIM2's sub-grid conduction factor), is in [`sea_ice_conduction_factor.jl`](sea_ice_conduction_factor.jl).
+ 
+ Each run has an experiment name (`experiment` in the config). Its output goes to `output_dir/<experiment>/` (default `output/test/`, relative to where you run), together with copies of the config file that ran it and of its folders (`config.toml`, `paths.toml`, replaced by each run of the experiment): time averages (daily by default) of the 3D ocean (T, S, u, v), the free surface and the sea ice (`arctic_ocean.jld2`, `arctic_sea_ice.jld2`), and checkpoints of the full model state (`arctic_checkpoint*.jld2`). The averaging and checkpoint intervals are set in `[output]` in the config.
+ 
+diff --git a/config_sep2005_15km_nz50_ice_lim2g.toml b/config_sep2005_15km_nz50_ice_lim2g.toml
+new file mode 100644
+index 0000000..9f586bd
+--- /dev/null
++++ b/config_sep2005_15km_nz50_ice_lim2g.toml
+@@ -0,0 +1,69 @@
++# LIM2's sub-grid conduction factor G(hₑ), Sep–Oct 2005 at 15 km nz50 (freeze-up): config_sep2005_15km_nz50_ice_budget.toml
++# (the control) with [sea_ice] conduction_factor = "lim2" and nothing else changed. Does autumn growth get closer to
++# GLORYS (control and earlier hindcasts: ~1.5 vs 2.5 thousand km³)? The volume budget shows where the extra ice forms.
++#
++# Run with:  julia --project=. panarctic.jl config_sep2005_15km_nz50_ice_lim2g.toml
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_nz50_ice_lim2g"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++conduction_factor = "lim2"        # LIM2's sub-grid conduction factor (sea_ice_conduction_factor.jl)
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_smoke_test_sea_ice_physics.toml b/config_smoke_test_sea_ice_physics.toml
+index e1d1a25..272fb5c 100644
+--- a/config_smoke_test_sea_ice_physics.toml
++++ b/config_smoke_test_sea_ice_physics.toml
+@@ -25,6 +25,7 @@ lead_closing = "open_water"       # Hibler: only open-water (frazil) growth clos
+ lead_closing_thickness = 0.5      # h₀ (m): Hibler 0.5; LIM2 0.3 (NEMO reference, IPSL ORCA2); ORCA-LIM 1.0
+ ice_ocean_heat_flux = "lim2"      # LIM2's bulk flux, u★ from the ice–ocean slip (sea_ice_lim2.jl)
+ ocean_surface_tilt = "dynamic"    # the ice slides down η − ηᴵᴮ, not down the inverse barometer
++conduction_factor = "lim2"        # LIM2's sub-grid conduction factor (sea_ice_conduction_factor.jl)
+ 
+ [time]
+ start_date = 1993-01-01   # initial condition (GLORYS); the run starts at 00:00 on this date
+diff --git a/panarctic.jl b/panarctic.jl
+index b04d052..54a8ace 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -123,6 +123,8 @@ child = ocean.model.child   # the regional ocean model; ocean.model also holds t
+ #   snow_conductivity = 0.31            W m⁻¹ K⁻¹ (0.22)
+ #   albedo = "constant"                 0.7, or "ccsm3": NumericalEarth's SeaIceAlbedo (Briegleb et al. 2004), lower for
+ #                                       melting ice and snow and for thin ice, closer to LIM2's state-dependent albedo
++#   conduction_factor = "none"          conduction through the mean snow and ice thickness, or "lim2": LIM2's sub-grid
++#                                       factor G(hₑ) (sea_ice_conduction_factor.jl) [LIM2 has it]
+ ice_salinity               = get(sea_ice_settings, "ice_salinity", 4)
+ ice_ocean_drag_coefficient = get(sea_ice_settings, "ice_ocean_drag_coefficient", 5.5e-3)
+ ice_compressive_strength   = get(sea_ice_settings, "ice_compressive_strength", 27500)
+@@ -132,6 +134,9 @@ ice_conductivity           = get(sea_ice_settings, "ice_conductivity", 2)
+ snow_conductivity          = get(sea_ice_settings, "snow_conductivity", nothing)   # nothing: NumericalEarth's snow (0.31)
+ albedo                     = get(sea_ice_settings, "albedo", "constant")
+ albedo in ("constant", "ccsm3") || error("[sea_ice] albedo must be \"constant\" or \"ccsm3\", not \"$albedo\"")
++conduction_factor          = get(sea_ice_settings, "conduction_factor", "none")
++conduction_factor in ("none", "lim2") ||
++    error("[sea_ice] conduction_factor must be \"none\" or \"lim2\", not \"$conduction_factor\"")
+ 
+ dynamics = sea_ice_dynamics(child.grid, ocean; sea_ice_ocean_drag_coefficient = ice_ocean_drag_coefficient,
+                             rheology = ElastoViscoPlasticRheology(; ice_compressive_strength, minimum_plastic_stress),
+@@ -167,10 +172,15 @@ if ocean_surface_tilt == "dynamic"
+ end
+ @info "Sea ice: ocean surface tilt from $(ocean_surface_tilt == "dynamic" ? "η − ηᴵᴮ" : "η")"
+ 
+-# NumericalEarth's default snow (sea_ice_simulation.jl), with another conductivity
+-snow_kw = isnothing(snow_conductivity) ? (;) :
+-    (; snow_thermodynamics = snow_slab_thermodynamics(child.grid; conductivity = Float64(snow_conductivity),
+-             top_heat_boundary_condition = PrescribedTemperature(Field{Center, Center, Nothing}(child.grid).data)))
++# NumericalEarth's default snow (sea_ice_simulation.jl), with another conductivity or LIM2's conduction factor
++conduction_factor == "lim2" && include("sea_ice_conduction_factor.jl")
++itd_shape = conduction_factor == "lim2" ? LIM2ConductionFactor() : nothing
++snow_kw = isnothing(snow_conductivity) && isnothing(itd_shape) ? (;) :
++    (; snow_thermodynamics = snow_slab_thermodynamics(child.grid; conductivity = Float64(something(snow_conductivity, 0.31)),
++             itd_shape, top_heat_boundary_condition = PrescribedTemperature(Field{Center, Center, Nothing}(child.grid).data)))
++conduction_kw = isnothing(itd_shape) ? (; conductivity = Float64(ice_conductivity)) :
++    (; internal_heat_flux = ConductiveFlux(; conductivity = Float64(ice_conductivity), itd_shape))
++conduction_factor == "lim2" && @info "Sea ice: LIM2's sub-grid conduction factor G(hₑ)"
+ 
+ @info "Sea ice: salinity $ice_salinity, ice–ocean drag $ice_ocean_drag_coefficient, P* $ice_compressive_strength N/m², " *
+       "minimum Δ $minimum_plastic_stress s⁻¹, EVP substeps $evp_substeps, conductivity $ice_conductivity W/m/K (ice), " *
+@@ -178,7 +188,7 @@ snow_kw = isnothing(snow_conductivity) ? (;) :
+ 
+ sea_ice = nested_sea_ice_simulation(ocean, dataset; dates = (start_date, end_date), dir_kw...,
+                                     advection = IncrementalRemapping(), timestepper = :ForwardEuler,
+-                                    ice_salinity, dynamics, conductivity = Float64(ice_conductivity), snow_kw...)
++                                    ice_salinity, dynamics, conduction_kw..., snow_kw...)
+ 
+ # Lead closing and the ice–ocean heat flux, off by default:
+ #   [sea_ice] lead_closing = "climaseaice" ClimaSeaIce's rule, ∂t ℵ = (1 − ℵ)/h₀ ∂t 𝓋 on freezing with the cell's whole
+diff --git a/sea_ice_conduction_factor.jl b/sea_ice_conduction_factor.jl
+new file mode 100644
+index 0000000..ae2e320
+--- /dev/null
++++ b/sea_ice_conduction_factor.jl
+@@ -0,0 +1,43 @@
++# LIM2's sub-grid conduction factor ([sea_ice] conduction_factor = "lim2")
++#
++# Fichefet and Morales Maqueda (1997, JGR 102, 12 609, eqs. 1–3 and appendix): within a cell the snow and ice are
++# taken as uniformly distributed between zero and twice their mean, so the mean conductive flux exceeds the flux
++# through the mean thickness by
++#
++#     G = 1 + ½ ln(2hₑ / (e ε)),   G = 1 for hₑ < e ε / 2,   ε = 0.1 m,
++#
++# with the effective thickness hₑ = kₛ kᵢ / (kₛ + kᵢ) (hₛ / kₛ + hᵢ / kᵢ). G multiplies the conduction through snow and
++# ice together. Snow-free ice gets G > 1 above about 1 m; 3 m of ice under 0.3 m of snow gets 1.8, the value of
++# ClimaSeaIce's UniformThicknessDistribution (constant at every thickness). Without it LIM2 loses ~30 % of its Arctic
++# ice volume and ~1 m of thickness at the maximum (their experiment E4).
++#
++# How: both ConductiveFluxes (ice and snow) carry a LIM2ConductionFactor as their `itd_shape`. Each layer alone keeps
++# factor 1 (so the snow–ice interface temperature, a ratio of the two resistances, is unchanged), and the resistance of
++# the snow + ice column, R = hₛ/kₛ + hᵢ/kᵢ, is divided by G. That R is what ClimaSeaIce's growth and melt and
++# NumericalEarth's surface temperature (SkinTemperature) use. Needs the snow layer (always there in our runs).
++# Not included: NumericalEarth's ThreeEquationHeatFlux uses the ice alone (effective_conductivity: factor 1), as now.
++# Upstream: a ClimaSeaIce itd_shape (its itd_factor sees one layer's thickness only, so this needs both).
++
++using ClimaSeaIce: ClimaSeaIce
++using ClimaSeaIce.SeaIceThermodynamics: ConductiveFlux, IceSnowConductiveFlux
++
++struct LIM2ConductionFactor{FT}
++    ε :: FT   # m: below hₑ = e ε / 2, G = 1
++end
++
++LIM2ConductionFactor(FT = Float64; ε = 0.1) = LIM2ConductionFactor(convert(FT, ε))
++
++const LIM2ConductiveFlux = ConductiveFlux{<:Any, <:LIM2ConductionFactor}
++
++@inline ClimaSeaIce.SeaIceThermodynamics.itd_factor(::LIM2ConductionFactor, h) = one(h)
++
++@inline function lim2_conduction_factor(flux::IceSnowConductiveFlux, hi, hs)
++    kᵢ = flux.ice.conductivity
++    kₛ = flux.snow.conductivity
++    ε  = flux.ice.itd_shape.ε
++    hₑ = kₛ * kᵢ / (kₛ + kᵢ) * (hs / kₛ + hi / kᵢ)
++    return 1 + log(max(2hₑ / (ℯ * ε), 1)) / 2
++end
++
++@inline ClimaSeaIce.SeaIceThermodynamics.thermal_resistance(flux::IceSnowConductiveFlux{<:LIM2ConductiveFlux, <:LIM2ConductiveFlux}, hi, hs) =
++    (hs / flux.snow.conductivity + hi / flux.ice.conductivity) / lim2_conduction_factor(flux, hi, hs)
+-- 
+2.43.0
+
