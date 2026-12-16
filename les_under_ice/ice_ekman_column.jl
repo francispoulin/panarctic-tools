@@ -123,8 +123,7 @@ function closure_from(name; K = 0.01)
     error("unknown closure $name")
 end
 
-tracers_for(name) = name in (:catke, :nemo) ? (:b, :e) :
-                    name == :keps ? (:b, :e, :ϵ) : (:b,)
+# (closure tracers are added by the model itself; see column_model.jl)
 
 #####
 ##### One case
@@ -165,17 +164,16 @@ function run_ekman_case(c::EkmanCase)
     u_bcs = FieldBoundaryConditions(top = FluxBoundaryCondition(ice_u_flux, discrete_form = true, parameters = ice))
     v_bcs = FieldBoundaryConditions(top = FluxBoundaryCondition(ice_v_flux, discrete_form = true, parameters = ice))
 
-    model = HydrostaticFreeSurfaceModel(; grid,
-                                        coriolis = FPlane(f = c.f),
-                                        buoyancy = BuoyancyTracer(),
-                                        tracers = tracers_for(c.closure),
+    b_bcs = FieldBoundaryConditions(bottom = GradientBoundaryCondition(c.N²))
+    # As column_model.jl: grid positional; CATKE / k-ε add their own tracers (e, ϵ), so only :b here
+    model = HydrostaticFreeSurfaceModel(grid; coriolis = FPlane(f = c.f), buoyancy = BuoyancyTracer(), tracers = :b,
                                         closure = closure_from(c.closure; K = c.K),
-                                        boundary_conditions = (u = u_bcs, v = v_bcs))
+                                        boundary_conditions = (u = u_bcs, v = v_bcs, b = b_bcs))
 
     bᵢ(z) = c.N² * min(z + c.mixed_layer, 0)
     set!(model, b = bᵢ)
-    :e in tracers_for(c.closure) && set!(model, e = 1e-6)
-    :ϵ in tracers_for(c.closure) && set!(model, ϵ = 1e-9)
+    :e in keys(model.tracers) && set!(model, e = 1e-6)
+    :ϵ in keys(model.tracers) && set!(model, ϵ = 1e-9)
 
     simulation = Simulation(model; Δt = c.Δt, stop_time = c.days * day)
 
