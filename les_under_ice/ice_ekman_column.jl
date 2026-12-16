@@ -24,7 +24,8 @@
 #
 # Run in a REPL from the PanArcticShenanigans clone's environment, as the other les_under_ice scripts:
 #
-#     empty!(ARGS); push!(ARGS, "check")        # the 4 constant-K checks only; empty!(ARGS) for all cases
+#     empty!(ARGS); push!(ARGS, "check")        # the 4 constant-K checks only; empty!(ARGS) for all cases;
+#                                               # push!(ARGS, "wind") for the wind sweep on nz50/nz100 (128 columns)
 #     include("/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-tools/les_under_ice/ice_ekman_column.jl")
 
 using Oceananigans
@@ -107,6 +108,22 @@ function stretched_faces(H; Δz_top = 1.0, Δz_deep = 8.0, growth = 1.12)
     return reverse(z)
 end
 
+# The pan-Arctic model's grids (as column_faces in cases.jl): ExponentialDiscretization(Nz, −5000, 0; scale = 1250),
+# cut at the column depth. nz50: top cell ≈ 8 m (production); nz100: ≈ 4 m.
+function model_faces(Nz, H)
+    g = RectilinearGrid(CPU(); size = Nz, z = ExponentialDiscretization(Nz, -5000, 0; scale = 1250),
+                        topology = (Flat, Flat, Bounded))
+    faces = collect(znodes(g, Face()))
+    faces = faces[faces .> -H + 1e-6]
+    length(faces) > 1 && faces[1] + H < 0.5 * (faces[2] - faces[1]) && (faces = faces[2:end])
+    return vcat(-H, faces)
+end
+
+column_grid_faces(c) = c.grid == :uniform ? uniform_faces(c.Δz, c.H) :
+                       c.grid == :stretched ? stretched_faces(c.H) :
+                       c.grid == :nz50 ? model_faces(50, c.H) :
+                       c.grid == :nz100 ? model_faces(100, c.H) : error("unknown grid $(c.grid)")
+
 #####
 ##### Closures (edit to match les_under_ice)
 #####
@@ -134,7 +151,7 @@ Base.@kwdef struct EkmanCase
     name :: String
     closure :: Symbol = :constant
     K :: Float64 = 0.01                 # only for :constant
-    grid :: Symbol = :uniform           # :uniform or :stretched
+    grid :: Symbol = :uniform           # :uniform, :stretched (1 m top), :nz50, :nz100 (pan-Arctic grids)
     Δz :: Float64 = 4.0                 # uniform spacing
     H :: Float64 = 200.0
     f :: Float64 = 1.4e-4
@@ -152,7 +169,7 @@ Base.@kwdef struct EkmanCase
 end
 
 function run_ekman_case(c::EkmanCase)
-    faces = c.grid == :uniform ? uniform_faces(c.Δz, c.H) : stretched_faces(c.H)
+    faces = column_grid_faces(c)
     grid = RectilinearGrid(CPU(); size = length(faces) - 1, z = faces, topology = (Flat, Flat, Bounded))
     Δz_top = faces[end] - faces[end-1]
     z₁ = Δz_top / 2
@@ -217,7 +234,7 @@ end
 #####
 
 function steady_constant_K(c::EkmanCase)
-    faces = c.grid == :uniform ? uniform_faces(c.Δz, c.H) : stretched_faces(c.H)
+    faces = column_grid_faces(c)
     N = length(faces) - 1
     zc = [(faces[k] + faces[k+1]) / 2 for k in 1:N]
     Δz = [faces[k+1] - faces[k] for k in 1:N]
@@ -286,22 +303,35 @@ for cl in ekman_closures, (g, Δz, gname) in ekman_grids, (N², ml, sname) in ek
     end
 end
 
-only_checks = "check" in ARGS
-empty!(ARGS)
-ekman_cases = only_checks ? ekman_checks : vcat(ekman_checks, ekman_science)
+# Wind sweep (15 Dec, evening): does one roughness z₀ give a consistent ice speed at every wind, on the production
+# grids? Neutral; CATKE and k-ε; nz50 and nz100; fixed Cw 5e-3 and log law z₀ = 1, 3, 6 cm; full and half stress.
+ekman_wind = EkmanCase[]
+for U in (5.0, 10.0, 15.0, 20.0), cl in ekman_closures, g in (:nz50, :nz100)
+    for (drag, z₀, dname) in ((:fixed, 0.03, "Cw 5e-3"), (:loglaw, 0.01, "z₀ 1 cm"), (:loglaw, 0.03, "z₀ 3 cm"),
+                              (:loglaw, 0.06, "z₀ 6 cm"))
+        for Ca in (1.63e-3, 0.8e-3)
+            push!(ekman_wind, EkmanCase(name = "U $(Int(U)), $cl, $g, $dname, Ca $(Ca)", closure = cl, grid = g,
+                                        U₁₀ = U, drag = drag, z₀ = z₀, Ca = Ca))
+        end
+    end
+end
 
-output_file = joinpath(mkpath(joinpath(@__DIR__, "output")), "ice_ekman_columns.md")
+mode = isempty(ARGS) ? "all" : ARGS[1]          # "check", "wind", or all (checks + grid/stratification set)
+empty!(ARGS)
+ekman_cases = mode == "check" ? ekman_checks : mode == "wind" ? ekman_wind : vcat(ekman_checks, ekman_science)
+
+output_file = joinpath(mkpath(joinpath(@__DIR__, "output")), mode == "wind" ? "ice_ekman_wind.md" : "ice_ekman_columns.md")
 open(output_file, "w") do io
     println(io, "# Wind → slab ice → ocean column ($(length(ekman_cases)) cases)\n")
-    println(io, "U₁₀ = 10 m/s along x, h = 1.5 m, f = 1.4e-4, Δt = 10 min, averages over the last 2 inertial periods.\n")
-    println(io, "| case | Cw | ice % wind | ice turning | top-cell current (m/s) | slip (m/s) | u★ | transport err | steady (const K): ice %, turning |")
-    println(io, "|---|---|---|---|---|---|---|---|---|")
+    println(io, "U₁₀ = 10 m/s along x unless named, h = 1.5 m, f = 1.4e-4, Δt = 10 min, averages over the last 2 inertial periods.\n")
+    println(io, "| case | top cell (m) | Cw | ice % wind | ice turning | top-cell current (m/s) | slip (m/s) | u★ | transport err | steady (const K): ice %, turning |")
+    println(io, "|---|---|---|---|---|---|---|---|---|---|")
     for c in ekman_cases
         @info "Running $(c.name)"
         r = run_ekman_case(c)
         steady = c.closure == :constant ? (s = steady_constant_K(c); @sprintf("%.2f, %.0f°", pct(s.Uᵢ, c), turning(s.Uᵢ))) : ""
-        line = @sprintf("| %s | %.2e | %.2f | %.0f° | %.3f | %.3f | %.4f | %.1e | %s |",
-                        c.name, r.Cw, pct(r.Uᵢ, c), turning(r.Uᵢ), abs(r.U₁), abs(r.slip), r.u★,
+        line = @sprintf("| %s | %.1f | %.2e | %.2f | %.0f° | %.3f | %.3f | %.4f | %.1e | %s |",
+                        c.name, 2r.z₁, r.Cw, pct(r.Uᵢ, c), turning(r.Uᵢ), abs(r.U₁), abs(r.slip), r.u★,
                         r.transport_error, steady)
         println(io, line); flush(io)
         println(line)
