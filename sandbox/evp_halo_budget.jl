@@ -20,6 +20,7 @@
 
 using Oceananigans
 using Oceananigans.Units
+using Oceananigans.BoundaryConditions: fill_halo_regions!
 using ClimaSeaIce
 using ClimaSeaIce.SeaIceDynamics: SplitExplicitSolver, time_step_momentum!
 using Printf
