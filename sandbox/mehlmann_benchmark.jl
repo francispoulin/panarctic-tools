@@ -5,7 +5,10 @@
 # Its results are mostly figures: shear deformation maps at day 2 (Fig. 6), LKF counts (Fig. 4) and total LKF length
 # (Fig. 5). Their C-grid model (MITgcm, JFNK), read off Figs. 4–5: ~10 / ~30 / ~51 LKFs and ~1600 / ~3600 / ~5000
 # total length at 8 / 4 / 2 km; B-grid (CICE) ~13 / ~24 / ~72. Fields and their LKF detection script: Mendeley Data,
-# doi:10.17632/kj58y3sdtk.1.
+# doi:10.17632/kj58y3sdtk.1. From those fields (day 2), MITgcm at 8 / 4 / 2 km: max |u| 0.171 / 0.173 / 0.174 m/s,
+# mean shear 0.139 / 0.141 / 0.142 day⁻¹, 99th percentile 2.07 / 2.40 / 1.76 day⁻¹, min A 0.43 / 0.15 / 0.015,
+# max h 0.35 / 0.37 / 0.38 m; CICE min A 0.44 / 0.16 / 0.012, max h 0.38 / 0.41 / 0.46 m.
+# LKF counts with the paper's pipeline: sandbox/mehlmann_lkf.py.
 # What we can compare: ClimaSeaIce is a C-grid model, so its deformation maps and LKF counts should look like the
 # paper's C-grid (MITgcm, converged JFNK) and B-grid results at the same spacing, and the 2 km run should look like
 # their 4 km CD runs or better than their 8 km ones (their main finding: CD resolves ~2× the LKFs of A/B/C).
@@ -110,17 +113,18 @@ function mehlmann_model(Δx, substeps)
 end
 
 # Strain rates at cell centres from the C-grid velocities (CPU arrays); walls: u = 0 on west/east faces, v = 0 on
-# south/north faces (Bounded), tangential velocity 0 outside (no slip)
+# south/north faces (Bounded), tangential velocity 0 outside (no slip). ε₁₂ lives on the corners; the centre value
+# of ε₁₂² is the mean of the four corners' squares, as in MITgcm's SIshear (averaging ε₁₂ itself would cancel across
+# an LKF and halve its peak shear)
 function mehlmann_deformation(u, v, Δx)
     Nx, Ny = size(u, 1) - 1, size(v, 2) - 1         # u: (Nx+1)×Ny faces, v: Nx×(Ny+1)
     ε₁₁ = (u[2:Nx+1, :] .- u[1:Nx, :]) ./ Δx
     ε₂₂ = (v[:, 2:Ny+1] .- v[:, 1:Ny]) ./ Δx
-    # ∂u/∂y and ∂v/∂x at the (Nx+1)×(Ny+1) corners, with zero tangential velocity beyond the walls
     up = zeros(Nx + 1, Ny + 2); up[:, 2:Ny+1] .= u
     vp = zeros(Nx + 2, Ny + 1); vp[2:Nx+1, :] .= v
     ε₁₂ᶜ = 0.5 .* ((up[:, 2:Ny+2] .- up[:, 1:Ny+1]) ./ Δx .+ (vp[2:Nx+2, :] .- vp[1:Nx+1, :]) ./ Δx)
-    ε₁₂ = 0.25 .* (ε₁₂ᶜ[1:Nx, 1:Ny] .+ ε₁₂ᶜ[2:Nx+1, 1:Ny] .+ ε₁₂ᶜ[1:Nx, 2:Ny+1] .+ ε₁₂ᶜ[2:Nx+1, 2:Ny+1])
-    shear = sqrt.((ε₁₁ .- ε₂₂).^2 .+ 4 .* ε₁₂.^2)
+    ε₁₂² = 0.25 .* (ε₁₂ᶜ[1:Nx, 1:Ny].^2 .+ ε₁₂ᶜ[2:Nx+1, 1:Ny].^2 .+ ε₁₂ᶜ[1:Nx, 2:Ny+1].^2 .+ ε₁₂ᶜ[2:Nx+1, 2:Ny+1].^2)
+    shear = sqrt.((ε₁₁ .- ε₂₂).^2 .+ 4 .* ε₁₂²)
     divergence = ε₁₁ .+ ε₂₂
     return shear, divergence
 end
@@ -142,7 +146,8 @@ function mehlmann_run(case)
     simulation = Simulation(model; Δt, stop_time = 2days, verbose = false)
     update_wind(sim) = mehlmann_wind_stress!(τu, τv, sim.model.clock.time)
     simulation.callbacks[:wind] = Callback(update_wind, IterationInterval(1))
-    h₀ = sum(Array(interior(model.ice_thickness, :, :, 1)))
+    volume(m) = sum(Array(interior(m.ice_thickness, :, :, 1)) .* Array(interior(m.ice_concentration, :, :, 1)))
+    V₀ = volume(model)     # h is the thickness of the ice-covered part: the volume is h ℵ
     wall = @elapsed run!(simulation)
 
     h = Array(interior(model.ice_thickness, :, :, 1))
@@ -163,7 +168,7 @@ function mehlmann_run(case)
             mean_shear = sum(shear) / length(shear) * perday,
             p99_shear = mehlmann_quantile(shear, 0.99) * perday,
             frac_shear = count(>(0.1 / perday), shear) / length(shear),     # area with ε_II > 0.1 day⁻¹
-            minA = minimum(A), maxh = maximum(h), dV = (sum(h) - h₀) / h₀, wall = wall)
+            minA = minimum(A), maxh = maximum(h), dV = (volume(model) - V₀) / V₀, wall = wall)
 end
 
 const mehlmann_all = ("8km_150", "8km_300", "4km_150", "4km_300", "2km_150", "2km_300", "4km_1000", "2km_300_dt10")
