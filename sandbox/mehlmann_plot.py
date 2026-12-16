@@ -1,12 +1,11 @@
 """Maps of the Mehlmann et al. (2021) benchmark at day 2 from sandbox/mehlmann_benchmark.jl output.
 
-Usage: python3 mehlmann_plot.py mehlmann_*.jld2
+Usage: python3 mehlmann_plot.py mehlmann_*.bin
 Writes mehlmann_shear.png (shear deformation, log10 s⁻¹ from −8 to −4, greys, as in the paper's Fig. 6; one panel
-per case) and mehlmann_thickness.png (thickness, and concentration 0.75–1 in blues as in Fig. 6). Needs h5py and matplotlib (JLD2 files are HDF5).
+per case) and mehlmann_thickness.png (thickness, and concentration 0.75–1 in blues as in Fig. 6). Needs numpy and matplotlib.
 """
 import sys
 
-import h5py
 import matplotlib
 
 matplotlib.use("Agg")
@@ -14,14 +13,17 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import LogNorm
 
-files = sorted(sys.argv[1:], key=lambda f: (-float(f.split("_")[1].replace("km", "")), f))
+files = sorted(sys.argv[1:], key=lambda f: (-float(f.split("/")[-1].split("_")[1].replace("km", "")), f))
 if not files:
     sys.exit(__doc__)
 
 def load(path):
-    with h5py.File(path, "r") as f:
-        # Julia arrays are column-major: h5py sees them transposed, i.e. [j, i] = [y, x]
-        return {k: np.array(f[k]) for k in ("h", "A", "shear", "divergence")}, path[len("mehlmann_"):-len(".jld2")]
+    # Two Int64 sizes (Nx, Ny), then h, A, shear, divergence as Float64, column-major: read as [y, x]
+    with open(path, "rb") as f:
+        nx, ny = np.fromfile(f, dtype="<i8", count=2)
+        data = np.fromfile(f, dtype="<f8").reshape(4, ny, nx)
+    name = path.split("/")[-1][len("mehlmann_"):-len(".bin")]
+    return dict(zip(("h", "A", "shear", "divergence"), data)), name
 
 cases = [load(f) for f in files]
 n = len(cases)

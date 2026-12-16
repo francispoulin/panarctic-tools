@@ -25,7 +25,8 @@
 #     s = (e/100) exp(−r/100 km)) is the same field as the preprint's (15 m/s, exp(−0.01 r)/50).
 #   - The sea-surface tilt term (geostrophic with the ocean current) is left out: ρ_i h f |v_o| ≈ 4e-4 N m⁻², under
 #     1 % of the wind stress.
-#   - Advection: ClimaSeaIce's default (printed); the paper's models use different schemes too.
+#   - Advection: IncrementalRemapping, as in our runs (16 Dec: the first run had SeaIceModel's default, none, so h and
+#     A never moved and the ice strength could not weaken in the LKFs).
 #
 # Cases (name: spacing, EVP substeps, Δt):
 #   8km_150, 8km_300, 4km_150, 4km_300, 2km_150, 2km_300   Δt 2 min (150: our old setting, 300: our new one)
@@ -37,11 +38,12 @@
 # Run on a GPU (the 2 km cases are slow on a CPU), in a PanArcticShenanigans worktree:
 #   MEHLMANN_ARCH=GPU julia --project=. ../panarctic-tools/sandbox/mehlmann_benchmark.jl
 # MEHLMANN_CASES=8km_150,4km_150 runs only those. Prints a table per case; writes mehlmann_<case>.jld2 (h, A, u, v,
-# shear and divergence at cell centres, day 2) for sandbox/mehlmann_plot.py.
+# shear and divergence at cell centres, day 2) and mehlmann_<case>.bin (for sandbox/mehlmann_plot.py).
 
 using Oceananigans
 using Oceananigans.Units
 using ClimaSeaIce
+using ClimaSeaIce: IncrementalRemapping
 using ClimaSeaIce.SeaIceDynamics: SplitExplicitSolver, SeaIceMomentumEquation
 using ClimaSeaIce.Rheologies: ElastoViscoPlasticRheology
 using JLD2
@@ -101,6 +103,7 @@ function mehlmann_model(Δx, substeps)
     v_bcs = FieldBoundaryConditions(west = ValueBoundaryCondition(0), east = ValueBoundaryCondition(0))
 
     model = SeaIceModel(grid; dynamics, ice_thermodynamics = nothing, timestepper = :ForwardEuler,
+                        advection = IncrementalRemapping(),
                         boundary_conditions = (u = u_bcs, v = v_bcs))
     set!(model, h = (x, y) -> 0.3 + 0.005 * (sin(6e-5 * x) + sin(3e-5 * y)), ℵ = 1)
     return model, τu, τv
@@ -149,6 +152,11 @@ function mehlmann_run(case)
     shear, divergence = mehlmann_deformation(u, v, Δx)
 
     jldsave("mehlmann_$case.jld2"; h, A, u, v, shear, divergence, Δx, substeps, Δt, start = mehlmann_start)
+    # The same centre fields as raw Float64 (column-major, Nx × Ny) for the Python plots (no h5py needed)
+    open("mehlmann_$case.bin", "w") do io
+        write(io, Int64(size(h, 1)), Int64(size(h, 2)))
+        foreach(a -> write(io, Float64.(a)), (h, A, shear, divergence))
+    end
     perday = 86400
     return (case = case, nans = any(isnan, h) || any(isnan, u),
             maxspeed = maximum(sqrt.((u[1:end-1, :] .+ u[2:end, :]).^2 ./ 4 .+ (v[:, 1:end-1] .+ v[:, 2:end]).^2 ./ 4)),
@@ -169,4 +177,4 @@ for case in mehlmann_cases
     @printf("%-12s  %-3s  %10.3f  %12.4f  %11.3f  %15.3f  %5.3f  %5.3f  %8.1e  %8.0f\n", r.case, r.nans ? "yes" : "no",
             r.maxspeed, r.mean_shear, r.p99_shear, r.frac_shear, r.minA, r.maxh, r.dV, r.wall)
 end
-println("Fields: mehlmann_<case>.jld2; maps: python3 ../panarctic-tools/sandbox/mehlmann_plot.py mehlmann_*.jld2")
+println("Fields: mehlmann_<case>.jld2; maps: python3 ../panarctic-tools/sandbox/mehlmann_plot.py mehlmann_*.bin")
