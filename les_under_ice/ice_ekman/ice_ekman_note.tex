@@ -1,0 +1,268 @@
+\documentclass[11pt]{article}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\setlength{\parskip}{0.5em}\setlength{\parindent}{0pt}
+\newcommand{\U}{\mathcal{U}}
+\title{Wind, ice and the ocean below:\\ a column problem for the ice--ocean drag}
+\author{Notes for the PanArcticShenanigans sea-ice work (with Claude)}
+\date{15 December 2026}
+\begin{document}
+\maketitle
+
+\section*{Why this note}
+After the talk, Fran\c{c}ois suggested that the drag coefficients should not be numbers we set, but
+should follow from the surface roughness and boundary-layer theory, given the winds and the vertical grid.
+This note works through the simplest problem where that can be tested: a steady, uniform wind over a slab of
+ice floating on a rotating ocean. It has an exact solution, it shows which parameters actually set the ice
+speed, and it is the target for a single-column test in Oceananigans (Section~7).
+
+\textbf{Main points.}
+\begin{enumerate}
+\item The ice speed is the sum of two parts: the ocean's \emph{surface current} and the ice's \emph{slip}
+relative to it. The drag ratio $C_a/C_w$ (Nie et al.\ 2023, the Nansen number) controls only the slip.
+The surface current is set by how the ocean mixes momentum downward.
+\item In a simple mixing-length ocean boundary layer, specifying only the under-ice roughness
+$z_0\approx 5$\,cm gives back the classic bulk drag $C_w\approx5\times10^{-3}$, a stress turning of
+$\approx23^\circ$, and ice drift of $\approx2\%$ of the wind. So the familiar constants can be derived,
+as Fran\c{c}ois said.
+\item A fixed $C_w$ applied against the top cell is grid dependent. With the same ocean, $5\times10^{-3}$
+makes the ice 24\,\% too fast on a 1\,m top cell and 8\,\% too fast on a 4\,m cell. The log-law wall
+function $C_w(z_1)=[\kappa/\ln(z_1/z_0)]^2$ removes most of that.
+\item Those grid errors are 10--25\,\%, not the factor of 1.4 we see. Because the ice speed depends
+strongly on the mixing under the ice, the next suspect is the closure, which is what the column test
+measures.
+\end{enumerate}
+
+\section{The problem}
+Use complex velocities, $\U = u + i v$, so that the Coriolis force $-f\hat z\times\mathbf{u}$ becomes
+$-if\U$. Northern Hemisphere, $f>0$; multiplying by $e^{-i\theta}$ turns a vector $\theta$ clockwise
+(to the right). Assumptions:
+\begin{itemize}
+\item uniform wind $\U_{10}$ along $+x$, steady state, $f$-plane;
+\item a slab of ice of thickness $h$ and mass per area $m=\rho_i h$; because everything is horizontally
+uniform, the internal ice stress has no divergence, so \textbf{the rheology drops out} (no $P^*$);
+\item no geostrophic current and no sea-surface tilt; the ocean is deep.
+\end{itemize}
+
+\textbf{Ice.} Wind stress in, ice--ocean stress out:
+\begin{equation}
+m\,\frac{d\U_i}{dt} + i f m\,\U_i = \tau_a - \tau_i ,\qquad
+\tau_a = \rho_a C_a |\U_{10}|\,\U_{10},\qquad
+\tau_i = \rho_w C_w\, |\U_i-\U_0|\,(\U_i-\U_0),
+\label{eq:ice}
+\end{equation}
+where $\U_0$ is the ocean velocity the drag is measured against (the surface value in theory, the top
+cell in a model). Steady: $\U_i = (\tau_a-\tau_i)/(ifm)$.
+
+\textbf{Ocean.} With an eddy viscosity $K$,
+\begin{equation}
+i f \U = \frac{\partial}{\partial z}\Big(K\frac{\partial \U}{\partial z}\Big),\qquad
+K\frac{\partial\U}{\partial z}\Big|_{z=0} = \frac{\tau_i}{\rho_w},\qquad \U\to0 \text{ at depth.}
+\label{eq:ocean}
+\end{equation}
+
+\textbf{A check that holds for any $K$ and any drag law.} Integrate (\ref{eq:ocean}) over depth and add
+the ice equation: the drag cancels and
+\begin{equation}
+m\,\U_i + \rho_w\!\int \U\,dz = \frac{\tau_a}{i f} = -\,i\,\frac{\tau_a}{f}.
+\label{eq:transport}
+\end{equation}
+The total (ice + ocean) transport is the Ekman transport, $90^\circ$ to the right of the wind, whatever the
+drag coefficients or mixing. Drag and mixing only decide how it is shared between ice and water and
+how it is distributed in depth. This is a good test of any column code.
+
+\section{Free drift over still water}
+Ignore the ocean current ($\U_0=0$) and the ice's own Coriolis term. Then $\tau_a=\tau_i$ and
+\begin{equation}
+\frac{|\U_i|}{|\U_{10}|} = \sqrt{\frac{\rho_a C_a}{\rho_w C_w}} \equiv N_a .
+\end{equation}
+This is the Nansen number in Nie et al.\ (2023). With $C_w=5\times10^{-3}$: $N_a = 2.0\,\%$ for
+$C_a=1.63\times10^{-3}$, $1.9\,\%$ for NEMO's $1.4\times10^{-3}$ and $1.4\,\%$ for $0.8\times10^{-3}$.
+Only the ratio of the coefficients appears, and the speed goes as $\sqrt{\tau_a}$: halving the stress
+should slow the ice by $1/\sqrt2 = 0.71$. Our 3-D model slowed by 0.59, more than free drift allows.
+
+\section{Adding the ocean: two Ekman layers}
+You remembered two boundary layers: one between the wind and the ice, and one between the ice and the
+water. The atmospheric one is already inside the bulk formula, because $C_a$ refers to the 10\,m wind.
+The oceanic one is what this section solves.
+
+\textbf{Constant $K$.} The solution of (\ref{eq:ocean}) is the Ekman spiral,
+\begin{equation}
+\U(z) = \U(0)\,e^{(1+i)z/\delta},\qquad \delta=\sqrt{2K/f},\qquad
+\U(0) = \frac{\tau_i}{\rho_w\sqrt{fK}}\;e^{-i\pi/4}.
+\label{eq:ekman}
+\end{equation}
+The surface current is $45^\circ$ to the right of the stress, and its size scales as $\tau_i/\sqrt{K}$.
+Putting (\ref{eq:ekman}) into (\ref{eq:ice}) gives two complex equations for $\U_i$ and $\tau_i$, which I
+solve numerically. The ice velocity splits as
+\begin{equation}
+\U_i \;=\; \underbrace{\U(0)}_{\propto\,\tau_i/\sqrt{fK}} \;+\;
+\underbrace{(\U_i-\U(0))}_{|\,\cdot\,|\,=\,\sqrt{|\tau_i|/(\rho_w C_w)}} .
+\end{equation}
+\textbf{The drag ratio controls only the second term.} The first depends on the mixing.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{cccccccc}\toprule
+$C_a$ & $C_w$ & $K$ (m$^2$/s) & ice (\% of wind) & turning & $|\U(0)|$ (m/s) & slip (m/s) \\\midrule
+$1.63\times10^{-3}$ & $5\times10^{-3}$ & 0.003 & 4.0 & $45^\circ$ & 0.25 & 0.18\\
+$1.63\times10^{-3}$ & $5\times10^{-3}$ & 0.01  & 3.1 & $35^\circ$ & 0.15 & 0.19\\
+$1.63\times10^{-3}$ & $5\times10^{-3}$ & 0.03  & 2.7 & $28^\circ$ & 0.09 & 0.19\\
+$1.63\times10^{-3}$ & $1\times10^{-2}$ & 0.01  & 2.7 & $37^\circ$ & 0.15 & 0.14\\
+$0.8\times10^{-3}$  & $5\times10^{-3}$ & 0.01  & 1.9 & $35^\circ$ & 0.07 & 0.13\\\bottomrule
+\end{tabular}
+\caption{Constant-$K$ ocean, $|\U_{10}|=10$\,m/s, $h=1.5$\,m, $f=1.4\times10^{-4}$\,s$^{-1}$.
+Turning is the ice direction to the right of the wind.}
+\end{table}
+
+Reading the table:
+\begin{itemize}
+\item Changing $K$ by a factor of 10 changes the ice speed by as much as doubling $C_w$ or more.
+\item Halving the wind stress slows the ice by a factor between 0.5 (surface current, $\propto\tau$) and
+0.71 (slip, $\propto\sqrt\tau$). Here it gives 0.60, close to the 0.59 of our 3-D twin. That
+suggests a large part of our ice speed is the ocean surface current, not the slip.
+\item The transport check (\ref{eq:transport}) is satisfied by the numerical solution to three digits.
+\end{itemize}
+
+\begin{figure}[h]\centering
+\includegraphics[width=\textwidth]{fig_hodograph.pdf}
+\caption{Left: ocean velocity at each depth (the spiral) and the ice velocity, seen from above.
+Right: ice speed and its two parts as a function of $K$, for the reference and half the wind stress.}
+\end{figure}
+
+\section{Where the drag coefficient comes from: roughness}
+Near the ice the stress is nearly constant, $\tau_i=\rho_w u_*^2$, and the eddy size is limited by
+the distance $d$ from the ice: $K=\kappa u_* d$ (with $\kappa=0.4$). Then
+$\partial\U/\partial d = u_*/(\kappa d)$, and integrating from the roughness height $z_0$ (where the
+water moves with the ice) to a depth $z_1$ gives the log law
+\begin{equation}
+|\U_i-\U(z_1)| = \frac{u_*}{\kappa}\ln\frac{z_1}{z_0}
+\quad\Longrightarrow\quad
+\tau_i = \rho_w\,C_w(z_1)\,|\Delta\U|\Delta\U,\qquad
+C_w(z_1) = \left[\frac{\kappa}{\ln(z_1/z_0)}\right]^2 .
+\label{eq:loglaw}
+\end{equation}
+So \textbf{the drag coefficient is not a property of the ice alone: it depends on the roughness and on
+the depth $z_1$ of the velocity it is applied to.} In a model, $z_1$ is the depth of the first velocity
+point, half the top cell.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{lcccc}\toprule
+& $z_0=0.1$\,mm & 1\,mm & 1\,cm & 5\,cm\\\midrule
+$z_1=0.5$\,m (1\,m top cell, GLORYS-like) & $2.2\times10^{-3}$ & $4.1\times10^{-3}$ & $1.05\times10^{-2}$ & $3.0\times10^{-2}$\\
+$z_1=2$\,m (our 4\,m top cell) & $1.6\times10^{-3}$ & $2.8\times10^{-3}$ & $5.7\times10^{-3}$ & $1.2\times10^{-2}$\\
+$z_1=4$\,m (8\,m top cell) & $1.4\times10^{-3}$ & $2.3\times10^{-3}$ & $4.5\times10^{-3}$ & $8.3\times10^{-3}$\\\bottomrule
+\end{tabular}
+\caption{Log-law ice--ocean drag coefficient (\ref{eq:loglaw}).}
+\end{table}
+
+The air side works the same way. For the 10\,m wind, $C_a=[\kappa/\ln(10/z_0)]^2$: CICE's
+$z_0=5\times10^{-4}$\,m gives $1.63\times10^{-3}$ (the CORE value we use), $10^{-4}$\,m gives
+$1.2\times10^{-3}$, $10^{-3}$\,m gives $1.9\times10^{-3}$. Lüpkes et al.\ (2012) go further and let the
+roughness depend on floe edges and ridges, hence on ice concentration (NEMO 4 offers this).
+
+\textbf{The classic constant is a derived quantity.} The traditional $C_w\approx5\times10^{-3}$ with a
+turning angle of $\sim20$--$25^\circ$ relates the ice to the water \emph{below} the whole boundary layer.
+McPhee's Rossby-similarity drag law is the theoretical version:
+\begin{equation}
+\frac{\U_i - \U_g}{u_*} = \frac{1}{\kappa}\left[\ln\frac{u_*}{f z_0} - A - iB\right],
+\end{equation}
+with $\U_g$ the current below the boundary layer and $A$, $B$ empirical constants of order 2
+(McPhee 2008; check the values there before using them). The effective $C_w=(u_*/|\U_i-\U_g|)^2$ then
+depends on $u_*$, $f$ and $z_0$, i.e.\ on the wind, as Fran\c{c}ois said.
+
+To test this without the similarity constants, I solved the column numerically with a mixing-length
+viscosity: $K=\kappa u_*(d+z_0)$ near the ice, capped at the planetary value $\kappa u_*\lambda$ with
+$\lambda=\xi u_*/f$, $\xi=0.05$ (McPhee's scale, value from memory). The only input on the ocean side is
+$z_0$; the wall function (\ref{eq:loglaw}) is applied to the first point, which is kept at least
+$10z_0$ from the ice.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{ccccc}\toprule
+$z_0$ & ice (\% of wind) & ice turning & bulk $C_w$ (vs deep water) & stress turning\\\midrule
+0.1\,mm & 3.9 & $32^\circ$ & $1.2\times10^{-3}$ & $11^\circ$\\
+1\,mm   & 3.2 & $30^\circ$ & $1.8\times10^{-3}$ & $14^\circ$\\
+1\,cm   & 2.4 & $31^\circ$ & $3.2\times10^{-3}$ & $19^\circ$\\
+3\,cm   & 2.1 & $32^\circ$ & $4.3\times10^{-3}$ & $21^\circ$\\
+6\,cm   & 1.9 & $32^\circ$ & $5.3\times10^{-3}$ & $23^\circ$\\
+10\,cm  & 1.8 & $33^\circ$ & $6.3\times10^{-3}$ & $25^\circ$\\\bottomrule
+\end{tabular}
+\caption{Mixing-length ocean, $|\U_{10}|=10$\,m/s, $C_a=1.63\times10^{-3}$, $h=1.5$\,m. Bulk
+$C_w=|\tau_i|/(\rho_w|\U_i|^2)$ and the stress turning are measured against the water at rest below.}
+\end{table}
+
+For rough pack ice ($z_0$ of a few cm), the computed bulk drag and turning land on the classic values,
+and the ice drifts at about 2\,\% of the wind, $\sim30^\circ$ to the right. The rule of thumb from
+drift observations is similar (Leppäranta 2011). For smooth ice the drag is much lower and the ice
+faster. Halving the wind stress here slows the ice by 0.65.
+
+\begin{figure}[h]\centering
+\includegraphics[width=\textwidth]{fig_roughness.pdf}
+\caption{Bulk drag, stress turning and ice speed computed from the under-ice roughness alone.}
+\end{figure}
+
+\section{The grid matters if $C_w$ is fixed}
+Take the mixing-length solution with $z_0=1$\,cm, resolved at 0.1\,m, as the truth. Coarsen the grid,
+keep the same $K(z)$, and apply the drag to the top cell, either with the fixed $5\times10^{-3}$ or with
+the log-law (\ref{eq:loglaw}) at $z_1=\Delta z/2$:
+
+\begin{table}[h]\centering\small
+\begin{tabular}{cccc}\toprule
+top cell & $C_w=5\times10^{-3}$ & log-law $C_w$ & log-law ice speed\\\midrule
+1\,m & ice $1.24\times$ truth & $1.0\times10^{-2}$ & $1.01\times$ truth\\
+4\,m & ice $1.08\times$ truth & $5.7\times10^{-3}$ & $1.03\times$ truth\\
+8\,m & ice $1.01\times$ truth & $4.5\times10^{-3}$ & $1.06\times$ truth\\\bottomrule
+\end{tabular}
+\end{table}
+
+A fixed coefficient is right on one grid only. The log law is right on all of them to within a few
+per cent. It also explains why the same $5\times10^{-3}$ in GLORYS (1\,m top cell) and in our model (4\,m)
+are not the same physics. But the error is 10--25\,\%, not 40\,\%.
+
+\section{What this says about our model}
+\begin{itemize}
+\item Our ice is $\sim1.4\times$ GLORYS12, and on 29 Nov we found the ocean under the ice
+$1.77\times$ and the slip $1.47\times$. The column problem says the surface current is the more
+sensitive part: it scales as $\tau/\sqrt K$, so too little momentum mixing just under the ice (or
+a momentum flux that stays trapped in the top cells) makes the ice fast whatever $C_a/C_w$ is.
+\item The response to halving $C_a$ (0.59 in 3-D) is between the slip-only value (0.71) and the
+current-only value (0.50). That is consistent with a large current contribution.
+\item The Nie et al.\ optimum ($C_a/C_w\approx0.14$) works on the slip only, which is why tuning
+the ratio could compensate a mixing error. That is another reason to compute the drag rather than tune it.
+\item The fixed-$C_w$ grid error is real but smaller than our bias. Replacing $C_w$ by the log law
+with a roughness is the physically right change, and it is cheap.
+\end{itemize}
+
+\section{The Oceananigans column test}
+The existing \texttt{les\_under\_ice} cases prescribe the ice drift. The new test lets the ice move under
+the wind, so the column \emph{predicts} the ice speed. Script: \texttt{ice\_ekman\_column.jl}.
+\begin{enumerate}
+\item \textbf{Code check.} Constant $K$, neutral, uniform grid: compare with the analytic solution
+(\ref{eq:ekman}) and the transport identity (\ref{eq:transport}).
+\item \textbf{Closures.} CATKE (default and adapted), NEMO TKE (GLORYS12 settings), $k$--$\epsilon$; neutral
+and with the idealised Beaufort halocline; top cell 1, 4 and 8\,m; $\Delta t=10$\,min. Output: ice
+speed and turning, surface current, slip, $u_*$, boundary-layer depth.
+\item \textbf{Truth.} The same slab-ice coupling added to the LES (1\,m), so that each closure's ice
+speed is compared with a resolved boundary layer.
+\item \textbf{Drag.} Fixed $C_w=5\times10^{-3}$ against the log law with $z_0=$ 1, 3, 6\,cm.
+\item \textbf{Half stress.} Repeat with $C_a=0.8\times10^{-3}$ and compare the speed ratio with 0.59.
+\end{enumerate}
+If one closure gives ice $\sim1.4\times$ faster than the LES for the same wind, we have found the
+``other big difference''.
+
+\section{Limitations}
+Steady and horizontally uniform: no rheology, no coasts, no landfast ice, no tilt, no geostrophic
+current. Neutral in Sections 3--5 (stratification makes the boundary layer shallower and the surface
+current larger). The mixing-length profile is a sketch; the LES and closures are the real test.
+Relative versus absolute wind is ignored ($|\U_i|\ll|\U_{10}|$).
+
+\section*{References}
+\small
+Leppäranta, M.\ (2011) \emph{The Drift of Sea Ice}, 2nd ed., Springer (free drift, Ch.\ 6).\\
+Lüpkes, C., et al.\ (2012) J.\ Geophys.\ Res.-Atmos.\ 117, doi:10.1029/2012JD017630 (form drag from floe edges and ridges).\\
+McPhee, M.\ G.\ (2008) \emph{Air--Ice--Ocean Interaction: Turbulent Ocean Boundary Layer Exchange
+Processes}, Springer (log layer, Rossby similarity drag law, under-ice roughness).\\
+Nie, Y., et al.\ (2023) Geosci.\ Model Dev.\ 16, 1395--1425 (NEMO4-SI3 sensitivity, Nansen number).\\
+Wang, Q., et al.\ (2026) Nat.\ Commun.\ 17, 6242 (Fram export fraction and LIA sea level).
+
+\end{document}

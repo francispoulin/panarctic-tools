@@ -33,6 +33,10 @@ columns with CATKE variants, k-ε and NEMO's TKE at 1, 4 and 8 m, with the same 
 - `compare_lesbrary.jl <their case> [hours]`: step 1, our LES and columns against the calibration LES (LESbrary
   profiles at 1, 2, 4 m from glwagner/SingleColumnModelCalibration.jl, downloaded to `data/profiles/`; see the README
   there for the Dropbox link). Their `strong_wind` has Stokes drift: compared with our `strong_wind_stokes`.
+- `ice_ekman_column.jl [check]`: wind → slab ice → ocean columns with **prognostic** ice (the ice speed is predicted,
+  not prescribed): constant-K checks against the steady solution, then CATKE and k-ε on 4 m, 8 m and 1 m-top grids,
+  fixed Cw = 5e-3 vs Cw from roughness (log law), full and half wind stress (CPU, minutes; `output/ice_ekman_columns.md`).
+  Derivation, Python solvers and figures in `ice_ekman/` (`ice_ekman_note.pdf`).
 - `compare.jl <case> [small|fine]`: profiles at 6, 12, 24 h and a table of errors (`output/<case>_comparison.md`, `.png`).
 
 Run in a REPL from the PanArcticShenanigans clone's environment (same Oceananigans as the model):
