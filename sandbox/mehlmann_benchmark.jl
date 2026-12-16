@@ -1,0 +1,170 @@
+# Mehlmann et al. (2021, JAMES, doi:10.1029/2021MS002523) sea-ice dynamics benchmark with ClimaSeaIce's EVP
+#
+# A moving cyclone deforms a 512 km box of 0.3 m ice over 2 days; viscous-plastic models make linear kinematic
+# features (LKFs). The paper compares A, B, C, CD grids at 8, 4 and 2 km (Gascoigne, MITgcm, CICE, FESOM, ICON).
+# Its results are mostly figures: shear deformation maps at day 2, and LKF counts by grid and resolution (Fig. 4).
+# What we can compare: ClimaSeaIce is a C-grid model, so its deformation maps and LKF counts should look like the
+# paper's C-grid (MITgcm, converged JFNK) and B-grid results at the same spacing, and the 2 km run should look like
+# their 4 km CD runs or better than their 8 km ones (their main finding: CD resolves ~2× the LKFs of A/B/C).
+#
+# Setup (paper's eqs. 9–15 and Table 1):
+#   domain (0, 512 km)², no-slip walls, T = 2 days, Δt = 2 min (a 30 min step moved LKFs but kept their number)
+#   ocean  v_o = 0.01 m/s ((2y − L)/L, −(2x − L)/L), L = 512 km
+#   wind   v_a = −s v_max R(α) (x − m), α = 72°, v_max = 15 m/s, s = exp(−0.01 r) / 50, r and x − m in km,
+#          centre m_x = m_y = m₀ + 51.2 km/day · t
+#   ice    A = 1, H = 0.3 + 0.005 (sin(6e-5 x) + sin(3e-5 y)) m, at rest
+#   ρ_i 900, ρ_a 1.3, ρ_w 1026 kg m⁻³; C_a 1.2e-3, C_w 5.5e-3; f 1.46e-4 s⁻¹; P* 27.5 kN m⁻², C 20, e 2,
+#   Δ_min 2e-9 s⁻¹; no thermodynamics
+#   paper's mEVP runs (FESOM, ICON): 100 subcycles, α = β = 300–2000
+#
+# Open points:
+#   - m₀: the arXiv text gives 51.2 km, but its prose says the cyclone starts at the centre of the domain, and
+#     ClimaSeaIce's own version of this test (examples/ice_advected_by_anticyclone.jl) starts it at 256 km. 256 km
+#     here (MEHLMANN_START_KM to change); to check against the JAMES version.
+#   - The sea-surface tilt term (geostrophic with the ocean current) is left out: ρ_i h f |v_o| ≈ 4e-4 N m⁻², under
+#     1 % of the wind stress.
+#   - Advection: ClimaSeaIce's default (printed); the paper's models use different schemes too.
+#
+# Cases (name: spacing, EVP substeps, Δt):
+#   8km_150, 8km_300, 4km_150, 4km_300, 2km_150, 2km_300   Δt 2 min (150: our old setting, 300: our new one)
+#   4km_1000                                               Δt 2 min, near-converged reference for the substeps
+#   2km_300_dt10                                           Δt 10 min
+#
+# Untested (no Julia where it was written).
+#
+# Run on a GPU (the 2 km cases are slow on a CPU), in a PanArcticShenanigans worktree:
+#   MEHLMANN_ARCH=GPU julia --project=. ../panarctic-tools/sandbox/mehlmann_benchmark.jl
+# MEHLMANN_CASES=8km_150,4km_150 runs only those. Prints a table per case; writes mehlmann_<case>.jld2 (h, A, u, v,
+# shear and divergence at cell centres, day 2) for sandbox/mehlmann_plot.py.
+
+using Oceananigans
+using Oceananigans.Units
+using ClimaSeaIce
+using ClimaSeaIce.SeaIceDynamics: SplitExplicitSolver, SeaIceMomentumEquation
+using ClimaSeaIce.Rheologies: ElastoViscoPlasticRheology
+using JLD2
+using Printf
+
+const mehlmann_gpu = get(ENV, "MEHLMANN_ARCH", "CPU") == "GPU"
+mehlmann_gpu && @eval using CUDA
+
+const mehlmann_L = 512kilometers
+const mehlmann_start = parse(Float64, get(ENV, "MEHLMANN_START_KM", "256")) * 1000
+const mehlmann_ρa = 1.3
+const mehlmann_Ca = 1.2e-3
+
+# Wind at (x, y) and time t (s): the paper's eq. 12, lengths in km inside
+@inline function mehlmann_wind(x, y, t)
+    m = (mehlmann_start + 51.2kilometers * t / day) / 1000
+    dx = x / 1000 - m
+    dy = y / 1000 - m
+    r = sqrt(dx^2 + dy^2)
+    s = exp(-0.01r) / 50
+    α = deg2rad(72)
+    u = -s * 15 * ( cos(α) * dx + sin(α) * dy)
+    v = -s * 15 * (-sin(α) * dx + cos(α) * dy)
+    return u, v
+end
+
+function mehlmann_wind_stress!(τu, τv, t)
+    set!(τu, (x, y) -> (w = mehlmann_wind(x, y, t); mehlmann_ρa * mehlmann_Ca * hypot(w...) * w[1]))
+    set!(τv, (x, y) -> (w = mehlmann_wind(x, y, t); mehlmann_ρa * mehlmann_Ca * hypot(w...) * w[2]))
+    return nothing
+end
+
+function mehlmann_model(Δx, substeps)
+    arch = mehlmann_gpu ? GPU() : CPU()
+    N = round(Int, mehlmann_L / Δx)
+    grid = RectilinearGrid(arch; size = (N, N), x = (0, mehlmann_L), y = (0, mehlmann_L), halo = (7, 7),
+                           topology = (Bounded, Bounded, Flat))
+
+    L = mehlmann_L
+    Uₒ = XFaceField(grid); Vₒ = YFaceField(grid)
+    set!(Uₒ, (x, y) ->  0.01 * (2y - L) / L)
+    set!(Vₒ, (x, y) -> -0.01 * (2x - L) / L)
+
+    τu = XFaceField(grid); τv = YFaceField(grid)
+    mehlmann_wind_stress!(τu, τv, 0.0)
+
+    rheology = ElastoViscoPlasticRheology(; ice_compressive_strength = 27500.0, minimum_plastic_stress = 2e-9)
+    dynamics = SeaIceMomentumEquation(grid;
+                                      top_momentum_stress = (u = τu, v = τv),
+                                      bottom_momentum_stress = SemiImplicitStress(uₑ = Uₒ, vₑ = Vₒ, ρₑ = 1026.0, Cᴰ = 5.5e-3),
+                                      coriolis = FPlane(f = 1.46e-4),
+                                      rheology,
+                                      solver = SplitExplicitSolver(; substeps))
+
+    # No-slip walls: the tangential velocity is zero on the walls
+    u_bcs = FieldBoundaryConditions(north = ValueBoundaryCondition(0), south = ValueBoundaryCondition(0))
+    v_bcs = FieldBoundaryConditions(west = ValueBoundaryCondition(0), east = ValueBoundaryCondition(0))
+
+    model = SeaIceModel(grid; dynamics, ice_thermodynamics = nothing, timestepper = :ForwardEuler,
+                        boundary_conditions = (u = u_bcs, v = v_bcs))
+    set!(model, h = (x, y) -> 0.3 + 0.005 * (sin(6e-5 * x) + sin(3e-5 * y)), ℵ = 1)
+    return model, τu, τv
+end
+
+# Strain rates at cell centres from the C-grid velocities (CPU arrays); walls: u = 0 on west/east faces, v = 0 on
+# south/north faces (Bounded), tangential velocity 0 outside (no slip)
+function mehlmann_deformation(u, v, Δx)
+    Nx, Ny = size(u, 1) - 1, size(v, 2) - 1         # u: (Nx+1)×Ny faces, v: Nx×(Ny+1)
+    ε₁₁ = (u[2:Nx+1, :] .- u[1:Nx, :]) ./ Δx
+    ε₂₂ = (v[:, 2:Ny+1] .- v[:, 1:Ny]) ./ Δx
+    # ∂u/∂y and ∂v/∂x at the (Nx+1)×(Ny+1) corners, with zero tangential velocity beyond the walls
+    up = zeros(Nx + 1, Ny + 2); up[:, 2:Ny+1] .= u
+    vp = zeros(Nx + 2, Ny + 1); vp[2:Nx+1, :] .= v
+    ε₁₂ᶜ = 0.5 .* ((up[:, 2:Ny+2] .- up[:, 1:Ny+1]) ./ Δx .+ (vp[2:Nx+2, :] .- vp[1:Nx+1, :]) ./ Δx)
+    ε₁₂ = 0.25 .* (ε₁₂ᶜ[1:Nx, 1:Ny] .+ ε₁₂ᶜ[2:Nx+1, 1:Ny] .+ ε₁₂ᶜ[1:Nx, 2:Ny+1] .+ ε₁₂ᶜ[2:Nx+1, 2:Ny+1])
+    shear = sqrt.((ε₁₁ .- ε₂₂).^2 .+ 4 .* ε₁₂.^2)
+    divergence = ε₁₁ .+ ε₂₂
+    return shear, divergence
+end
+
+function mehlmann_quantile(a, q)
+    s = sort(vec(a))
+    return s[clamp(round(Int, q * length(s)), 1, length(s))]
+end
+
+function mehlmann_run(case)
+    parts = split(case, "_")
+    Δx = parse(Float64, replace(parts[1], "km" => "")) * kilometers
+    substeps = parse(Int, parts[2])
+    Δt = length(parts) > 2 && parts[3] == "dt10" ? 10minutes : 2minutes
+
+    model, τu, τv = mehlmann_model(Δx, substeps)
+    case == first(mehlmann_cases) && (println(model.dynamics.rheology); println("advection: ", hasproperty(model, :advection) ? summary(model.advection) : "?"))
+
+    simulation = Simulation(model; Δt, stop_time = 2days, verbose = false)
+    update_wind(sim) = mehlmann_wind_stress!(τu, τv, sim.model.clock.time)
+    simulation.callbacks[:wind] = Callback(update_wind, IterationInterval(1))
+    h₀ = sum(Array(interior(model.ice_thickness, :, :, 1)))
+    wall = @elapsed run!(simulation)
+
+    h = Array(interior(model.ice_thickness, :, :, 1))
+    A = Array(interior(model.ice_concentration, :, :, 1))
+    u = Array(interior(model.velocities.u, :, :, 1))
+    v = Array(interior(model.velocities.v, :, :, 1))
+    shear, divergence = mehlmann_deformation(u, v, Δx)
+
+    jldsave("mehlmann_$case.jld2"; h, A, u, v, shear, divergence, Δx, substeps, Δt, start = mehlmann_start)
+    perday = 86400
+    return (case = case, nans = any(isnan, h) || any(isnan, u),
+            maxspeed = maximum(sqrt.((u[1:end-1, :] .+ u[2:end, :]).^2 ./ 4 .+ (v[:, 1:end-1] .+ v[:, 2:end]).^2 ./ 4)),
+            mean_shear = sum(shear) / length(shear) * perday,
+            p99_shear = mehlmann_quantile(shear, 0.99) * perday,
+            frac_shear = count(>(0.1 / perday), shear) / length(shear),     # area with ε_II > 0.1 day⁻¹
+            minA = minimum(A), maxh = maximum(h), dV = (sum(h) - h₀) / h₀, wall = wall)
+end
+
+const mehlmann_all = ("8km_150", "8km_300", "4km_150", "4km_300", "2km_150", "2km_300", "4km_1000", "2km_300_dt10")
+const mehlmann_cases = haskey(ENV, "MEHLMANN_CASES") ? Tuple(split(ENV["MEHLMANN_CASES"], ",")) : mehlmann_all
+
+println("Mehlmann et al. 2021 benchmark, day 2; cyclone starts at $(mehlmann_start / 1000) km; ",
+        mehlmann_gpu ? "GPU" : "CPU")
+println("case          NaN  max|u| m/s  mean ε_II /d  p99 ε_II /d  area ε_II>0.1/d  min A  max h   ΔV/V      wall s")
+for case in mehlmann_cases
+    r = mehlmann_run(case)
+    @printf("%-12s  %-3s  %10.3f  %12.4f  %11.3f  %15.3f  %5.3f  %5.3f  %8.1e  %8.0f\n", r.case, r.nans ? "yes" : "no",
+            r.maxspeed, r.mean_shear, r.p99_shear, r.frac_shear, r.minA, r.maxh, r.dV, r.wall)
+end
+println("Fields: mehlmann_<case>.jld2; maps: python3 ../panarctic-tools/sandbox/mehlmann_plot.py mehlmann_*.jld2")
