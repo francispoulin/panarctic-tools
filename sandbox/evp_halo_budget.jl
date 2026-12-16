@@ -49,7 +49,7 @@ function halo_budget_model(substeps, f)
                                       coriolis = FPlane(; f),
                                       solver = SplitExplicitSolver(; substeps))
 
-    model = SeaIceModel(grid; dynamics, ice_thermodynamics = nothing, advection = nothing)
+    model = SeaIceModel(grid; dynamics, ice_thermodynamics = nothing, advection = nothing, timestepper = :ForwardEuler)
     set!(model, h = (x, y) -> 1 + 0.2 * sin(2π * x / L) * cos(4π * y / L), ℵ = (x, y) -> 0.97 + 0.03 * sin(6π * x / L))
     return model
 end
