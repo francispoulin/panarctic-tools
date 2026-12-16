@@ -31,12 +31,12 @@
 #   - Advection: IncrementalRemapping, as in our runs (16 Dec: the first run had SeaIceModel's default, none, so h and
 #     A never moved and the ice strength could not weaken in the LKFs).
 #
-# Cases (name: spacing, EVP substeps, Δt):
+# Cases (name: spacing, EVP substeps, options; MEHLMANN_SWEEP=1 for the rheology sweep, see mehlmann_sweep below):
 #   8km_150, 8km_300, 4km_150, 4km_300, 2km_150, 2km_300   Δt 2 min (150: our old setting, 300: our new one)
 #   4km_1000                                               Δt 2 min, near-converged reference for the substeps
 #   2km_300_dt10                                           Δt 10 min
 #
-# Untested (no Julia where it was written).
+# Untested (no Julia where it was written). The sweep: MEHLMANN_ARCH=GPU MEHLMANN_SWEEP=1 julia --project=. …
 #
 # Run on a GPU (the 2 km cases are slow on a CPU), in a PanArcticShenanigans worktree:
 #   MEHLMANN_ARCH=GPU julia --project=. ../panarctic-tools/sandbox/mehlmann_benchmark.jl
@@ -49,7 +49,7 @@ using Oceananigans.Units
 using ClimaSeaIce
 using ClimaSeaIce: IncrementalRemapping
 using ClimaSeaIce.SeaIceDynamics: SplitExplicitSolver, SeaIceMomentumEquation
-using ClimaSeaIce.Rheologies: ElastoViscoPlasticRheology
+using ClimaSeaIce.Rheologies: ElastoViscoPlasticRheology, ReplacementPressure, IceStrength
 using JLD2
 using Printf
 
@@ -80,7 +80,7 @@ function mehlmann_wind_stress!(τu, τv, t)
     return nothing
 end
 
-function mehlmann_model(Δx, substeps)
+function mehlmann_model(Δx, substeps; rheology_keywords...)
     arch = mehlmann_gpu ? GPU() : CPU()
     N = round(Int, mehlmann_L / Δx)
     grid = RectilinearGrid(arch; size = (N, N), x = (0, mehlmann_L), y = (0, mehlmann_L), halo = (7, 7),
@@ -94,7 +94,8 @@ function mehlmann_model(Δx, substeps)
     τu = XFaceField(grid); τv = YFaceField(grid)
     mehlmann_wind_stress!(τu, τv, 0.0)
 
-    rheology = ElastoViscoPlasticRheology(; ice_compressive_strength = 27500.0, minimum_plastic_stress = 2e-9)
+    rheology = ElastoViscoPlasticRheology(; ice_compressive_strength = 27500.0, minimum_plastic_stress = 2e-9,
+                                          rheology_keywords...)
     dynamics = SeaIceMomentumEquation(grid;
                                       top_momentum_stress = (u = τu, v = τv),
                                       bottom_momentum_stress = SemiImplicitStress(uₑ = Uₒ, vₑ = Vₒ, ρₑ = 1026.0, Cᴰ = 5.5e-3),
@@ -139,10 +140,22 @@ function mehlmann_run(case)
     parts = split(case, "_")
     Δx = parse(Float64, replace(parts[1], "km" => "")) * kilometers
     substeps = parse(Int, parts[2])
-    Δt = length(parts) > 2 && parts[3] == "dt10" ? 10minutes : 2minutes
+    options = parts[3:end]
+    Δt = "dt10" in options ? 10minutes : 2minutes
 
-    model, τu, τv = mehlmann_model(Δx, substeps)
-    case == first(mehlmann_cases) && (println(model.dynamics.rheology); println("advection: ", hasproperty(model, :advection) ? summary(model.advection) : "?"))
+    # Rheology variants (the sweep): amaxN = maximum relaxation parameter α⁺ N; dminX = Δmin X s⁻¹; icestrength = no
+    # replacement pressure; sq = Δ from averaged squares (sandbox/evp_squared_shear.jl)
+    keywords = Dict{Symbol, Any}()
+    formulation = "icestrength" in options ? IceStrength() : ReplacementPressure()
+    for o in options
+        startswith(o, "amax") && (keywords[:max_relaxation_parameter] = parse(Float64, o[5:end]))
+        startswith(o, "dmin") && (keywords[:minimum_plastic_stress] = parse(Float64, o[5:end]))
+    end
+    keywords[:pressure_formulation] = "sq" in options ? ClimaSeaIce.Rheologies.SquaredShear(formulation) : formulation
+
+    model, τu, τv = mehlmann_model(Δx, substeps; keywords...)
+    (case == first(mehlmann_cases) || !isempty(options)) && println(case, ": ", model.dynamics.rheology)
+    case == first(mehlmann_cases) && println("advection: ", hasproperty(model, :advection) ? summary(model.advection) : "?")
 
     simulation = Simulation(model; Δt, stop_time = 2days, verbose = false)
     update_wind(sim) = mehlmann_wind_stress!(τu, τv, sim.model.clock.time)
@@ -173,14 +186,24 @@ function mehlmann_run(case)
 end
 
 const mehlmann_all = ("8km_150", "8km_300", "4km_150", "4km_300", "2km_150", "2km_300", "4km_1000", "2km_300_dt10")
-const mehlmann_cases = haskey(ENV, "MEHLMANN_CASES") ? Tuple(split(ENV["MEHLMANN_CASES"], ",")) : mehlmann_all
+# MEHLMANN_SWEEP=1: why do our LKFs open less than MITgcm's? One change at a time, at 4 and 2 km (300 substeps):
+# the relaxation bound α⁺ (1000, with 1000 substeps), no replacement pressure, Δmin 10× smaller, and Δ from averaged
+# squares (MITgcm's way; ClimaSeaIce averages the values, which cancel across an LKF and make the ice stiffer there).
+const mehlmann_sweep = ("4km_300", "4km_1000_amax1000", "4km_300_icestrength", "4km_300_dmin2e-10", "4km_300_sq",
+                        "2km_300", "2km_1000_amax1000", "2km_300_icestrength", "2km_300_dmin2e-10", "2km_300_sq")
+const mehlmann_cases = haskey(ENV, "MEHLMANN_CASES") ? Tuple(split(ENV["MEHLMANN_CASES"], ",")) :
+                       get(ENV, "MEHLMANN_SWEEP", "0") == "1" ? mehlmann_sweep : mehlmann_all
+# The _sq variants need the redefined kernel, loaded before any model is built (same arithmetic for the others)
+any(c -> "sq" in split(c, "_"), mehlmann_cases) && include(joinpath(@__DIR__, "evp_squared_shear.jl"))
 
 println("Mehlmann et al. 2021 benchmark, day 2; cyclone starts at $(mehlmann_start / 1000) km; ",
         mehlmann_gpu ? "GPU" : "CPU")
-println("case          NaN  max|u| m/s  mean ε_II /d  p99 ε_II /d  area ε_II>0.1/d  min A  max h   ΔV/V      wall s")
+println("MITgcm (paper's fields) 4 / 2 km: max|u| 0.173 / 0.174, mean ε_II 0.141 / 0.142 /d, p99 2.40 / 1.76 /d, ",
+        "min A 0.15 / 0.015, max h 0.37 / 0.38")
+println("case                 NaN  max|u| m/s  mean ε_II /d  p99 ε_II /d  area ε_II>0.1/d  min A  max h   ΔV/V      wall s")
 for case in mehlmann_cases
     r = mehlmann_run(case)
-    @printf("%-12s  %-3s  %10.3f  %12.4f  %11.3f  %15.3f  %5.3f  %5.3f  %8.1e  %8.0f\n", r.case, r.nans ? "yes" : "no",
+    @printf("%-19s  %-3s  %10.3f  %12.4f  %11.3f  %15.3f  %5.3f  %5.3f  %8.1e  %8.0f\n", r.case, r.nans ? "yes" : "no",
             r.maxspeed, r.mean_shear, r.p99_shear, r.frac_shear, r.minA, r.maxh, r.dV, r.wall)
 end
 # Maps and LKF counts in the same command: needs python3 with numpy, scipy, matplotlib, scikit-image, and for the
