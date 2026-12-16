@@ -112,7 +112,8 @@ end
 #####
 
 function closure_from(name; K = 0.01)
-    name == :constant && return VerticalScalarDiffusivity(ν = K, κ = K)
+    # vertically implicit: K Δt/Δz² = 6 at Δz = 1 m, Δt = 10 min (explicit blew up, 15 Dec)
+    name == :constant && return VerticalScalarDiffusivity(VerticallyImplicitTimeDiscretization(), ν = K, κ = K)
     name == :catke    && return CATKEVerticalDiffusivity()
     name == :keps     && return TKEDissipationVerticalDiffusivity()
     if name == :nemo
