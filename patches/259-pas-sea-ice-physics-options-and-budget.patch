@@ -1,0 +1,749 @@
+From 374abdf0aaf2d8993c8624466cf09dd1ad3f1edb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 21:51:31 -0500
+Subject: [PATCH] 259: sea-ice physics options (Hibler's open-water lead
+ closing, tilt without the inverse barometer) and the ice volume budget
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- [sea_ice] lead_closing = "open_water" (sea_ice_open_water_leads.jl): only open-water (frazil) growth closes leads,
+  ∂t ℵ = max(0, −Q_frazil)/(ρᵢ ℒ h₀), growth under the ice only thickens it; h₀ = lead_closing_thickness (default 0.5 m).
+  ClimaSeaIce v0.7.4's snow-on-ice thermodynamic kernel with the concentration update replaced; the frazil heat is
+  copied from the sea ice–ocean interface after every step.
+- [sea_ice] ocean_surface_tilt = "dynamic": the ice slides down η − ηᴵᴮ instead of η (NumericalEarth's), which with
+  the pressure on pushed it toward high pressure.
+- [output] sea_ice_budget = true (sea_ice_budget.jl): daily cumulative ice volume budget (ΔV, thermodynamics,
+  open-boundary transport, residual) in sea_ice_volume_budget.csv.
+- Configs: smoke test of all options (100 km, 4 days); Sep–Oct 2005 at 15 km nz50, control with the budget
+  (reference physics, 300 EVP substeps) and the same with the new physics (open-water leads h₀ = 0.5, LIM2 heat flux,
+  dynamic tilt).
+Defaults unchanged. Untested (no Julia in Claude's workspace).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ config_sep2005_15km_nz50_ice_budget.toml  |  69 ++++++
+ config_sep2005_15km_nz50_ice_physics.toml |  72 ++++++
+ config_smoke_test_sea_ice_physics.toml    |  75 +++++++
+ panarctic.jl                              |  71 +++++-
+ sea_ice_budget.jl                         |  91 ++++++++
+ sea_ice_open_water_leads.jl               | 257 ++++++++++++++++++++++
+ 6 files changed, 627 insertions(+), 8 deletions(-)
+ create mode 100644 config_sep2005_15km_nz50_ice_budget.toml
+ create mode 100644 config_sep2005_15km_nz50_ice_physics.toml
+ create mode 100644 config_smoke_test_sea_ice_physics.toml
+ create mode 100644 sea_ice_budget.jl
+ create mode 100644 sea_ice_open_water_leads.jl
+
+diff --git a/config_sep2005_15km_nz50_ice_budget.toml b/config_sep2005_15km_nz50_ice_budget.toml
+new file mode 100644
+index 0000000..9c53d6f
+--- /dev/null
++++ b/config_sep2005_15km_nz50_ice_budget.toml
+@@ -0,0 +1,69 @@
++# Sea-ice check, Sep–Oct 2005 at 15 km nz50 (freeze-up), with the ice volume budget (sea_ice_volume_budget.csv):
++# ClimaSeaIce's physics as in the reference hindcast (core air–ice fluxes, CCSM3 albedo, pressure on), with 300 EVP
++# substeps. Is the ice volume conserved (budget residual)? Control for config_sep2005_15km_nz50_ice_physics.toml, which
++# differs only in the sea-ice physics. (Bottom drag stays at main's default: the 1e-3 of the reference is not on main.)
++#
++# Run with:  julia --project=. panarctic.jl config_sep2005_15km_nz50_ice_budget.toml
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_nz50_ice_budget"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_sep2005_15km_nz50_ice_physics.toml b/config_sep2005_15km_nz50_ice_physics.toml
+new file mode 100644
+index 0000000..e374adb
+--- /dev/null
++++ b/config_sep2005_15km_nz50_ice_physics.toml
+@@ -0,0 +1,72 @@
++# Sea-ice physics test, Sep–Oct 2005 at 15 km nz50 (freeze-up): config_sep2005_15km_nz50_ice_budget.toml with Hibler's
++# open-water lead closing (h₀ = 0.5 m), LIM2's ice–ocean heat flux and the tilt without the inverse barometer. Compare
++# ice volume, concentration and drift with the control (and the budgets of both).
++#
++# Run with:  julia --project=. panarctic.jl config_sep2005_15km_nz50_ice_physics.toml
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_nz50_ice_physics"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++lead_closing = "open_water"       # Hibler: only open-water (frazil) growth closes leads (sea_ice_open_water_leads.jl)
++lead_closing_thickness = 0.5      # h₀ (m): Hibler 0.5; LIM2 0.3 (NEMO reference, IPSL ORCA2); ORCA-LIM 1.0
++ice_ocean_heat_flux = "lim2"      # LIM2's bulk flux, u★ from the ice–ocean slip (sea_ice_lim2.jl)
++ocean_surface_tilt = "dynamic"    # the ice slides down η − ηᴵᴮ, not down the inverse barometer
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_smoke_test_sea_ice_physics.toml b/config_smoke_test_sea_ice_physics.toml
+new file mode 100644
+index 0000000..e1d1a25
+--- /dev/null
++++ b/config_smoke_test_sea_ice_physics.toml
+@@ -0,0 +1,75 @@
++# Smoke test of the sea-ice options of patch 259 on the ~100 km grid, 1–5 January 1993: Hibler's open-water lead
++# closing (h₀ = 0.5 m), LIM2's ice–ocean heat flux, the tilt without the inverse barometer, 300 EVP substeps, with the
++# pressure on (so that the tilt option does something) and the ice volume budget (sea_ice_volume_budget.csv).
++# Checks: the run builds and runs; the log shows "Lead closing: Hibler's", "ocean surface tilt from η − ηᴵᴮ" and
++# "Ice–ocean heat flux: LIM2 bulk"; the budget's residual column stays small against the thermodynamics and boundary
++# columns.
++#
++# Run with:  julia --project=. panarctic.jl config_smoke_test_sea_ice_physics.toml
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "smoke_test_sea_ice_physics"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 100    # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 20     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++lead_closing = "open_water"       # Hibler: only open-water (frazil) growth closes leads (sea_ice_open_water_leads.jl)
++lead_closing_thickness = 0.5      # h₀ (m): Hibler 0.5; LIM2 0.3 (NEMO reference, IPSL ORCA2); ORCA-LIM 1.0
++ice_ocean_heat_flux = "lim2"      # LIM2's bulk flux, u★ from the ice–ocean slip (sea_ice_lim2.jl)
++ocean_surface_tilt = "dynamic"    # the ice slides down η − ηᴵᴮ, not down the inverse barometer
++
++[time]
++start_date = 1993-01-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 1993-01-05   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/panarctic.jl b/panarctic.jl
+index 39a7927..b04d052 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -32,7 +32,7 @@ using Oceananigans.ImmersedBoundaries: immersed_inactive_node
+ using Printf
+ using ClimaSeaIce: IncrementalRemapping, snow_slab_thermodynamics, PrescribedTemperature
+ using ClimaSeaIce.Rheologies: ElastoViscoPlasticRheology
+-using ClimaSeaIce.SeaIceDynamics: SplitExplicitSolver
++using ClimaSeaIce.SeaIceDynamics: SplitExplicitSolver, SeaIceMomentumEquation
+ using NumericalEarth.SeaIces: sea_ice_dynamics
+ using NumericalEarth.Radiations: SeaIceAlbedo, SurfaceRadiationProperties
+ using NumericalEarth.EarthSystemModels: reference_density, heat_capacity
+@@ -137,6 +137,36 @@ dynamics = sea_ice_dynamics(child.grid, ocean; sea_ice_ocean_drag_coefficient =
+                             rheology = ElastoViscoPlasticRheology(; ice_compressive_strength, minimum_plastic_stress),
+                             solver = SplitExplicitSolver(child.grid; substeps = evp_substeps))
+ 
++# The ice slides down the slope of the sea surface (−g∇η). [sea_ice] ocean_surface_tilt:
++#   "total"    NumericalEarth's: the ocean's η, which with [atmosphere] pressure = true includes the inverse-barometer
++#              response ηᴵᴮ = −(pₐ − ⟨pₐ⟩)/(ρ₀ g). The ice gets no atmospheric pressure gradient, so it feels +∇pₐ/ρ₀
++#              (~2e-6 m/s² for 20 hPa over 1000 km, a few % of the wind's push), toward high pressure
++#   "dynamic"  η − ηᴵᴮ: the slope that carries a pressure gradient in the water (the inverse barometer balances pₐ and
++#              moves nothing). The same as "total" when pressure = false (ηᴵᴮ = 0)
++ocean_surface_tilt = get(sea_ice_settings, "ocean_surface_tilt", "total")
++ocean_surface_tilt in ("total", "dynamic") ||
++    error("[sea_ice] ocean_surface_tilt must be \"total\" or \"dynamic\", not \"$ocean_surface_tilt\"")
++
++@inline dynamic_sea_level(i, j, k, grid, η, ηᴵᴮ) = @inbounds η[i, j, size(grid, 3) + 1] - ηᴵᴮ[i, j, 1]
++
++if ocean_surface_tilt == "dynamic"
++    inverse_barometers = [cb.parameters for cb in ocean.model.child_callbacks
++                          if cb.parameters isa NumericalEarth.NestedModels.InverseBarometer]
++    if isempty(inverse_barometers)
++        @warn "[sea_ice] ocean_surface_tilt = \"dynamic\": the ocean has no inverse-barometer sea level; using η"
++    else
++        ηᴵᴮ = only(inverse_barometers).sea_level
++        η_dynamic = Field(KernelFunctionOperation{Center, Center, Nothing}(dynamic_sea_level, child.grid,
++                                                                           child.free_surface.displacement, ηᴵᴮ))
++        # The same momentum equation with η − ηᴵᴮ as its surface height (recomputed by ClimaSeaIce every time step)
++        dynamics = SeaIceMomentumEquation(dynamics.coriolis, dynamics.rheology, dynamics.auxiliaries, dynamics.solver,
++                                          dynamics.free_drift, dynamics.external_momentum_stresses, dynamics.basal_stress,
++                                          (; η = η_dynamic, η₀ = η_dynamic, g = dynamics.free_surface.g),
++                                          dynamics.minimum_concentration, dynamics.minimum_mass)
++    end
++end
++@info "Sea ice: ocean surface tilt from $(ocean_surface_tilt == "dynamic" ? "η − ηᴵᴮ" : "η")"
++
+ # NumericalEarth's default snow (sea_ice_simulation.jl), with another conductivity
+ snow_kw = isnothing(snow_conductivity) ? (;) :
+     (; snow_thermodynamics = snow_slab_thermodynamics(child.grid; conductivity = Float64(snow_conductivity),
+@@ -150,20 +180,36 @@ sea_ice = nested_sea_ice_simulation(ocean, dataset; dates = (start_date, end_dat
+                                     advection = IncrementalRemapping(), timestepper = :ForwardEuler,
+                                     ice_salinity, dynamics, conductivity = Float64(ice_conductivity), snow_kw...)
+ 
+-# Two LIM2 options (sea_ice_lim2.jl), off by default:
+-#   [sea_ice] lead_closing_thickness       m: the thickness of new ice in the rule that closes leads on freezing (default:
+-#                                          ClimaSeaIce's consolidation thickness, 0.05 m; LIM2's hiccrit 0.3 m)
++# Lead closing and the ice–ocean heat flux, off by default:
++#   [sea_ice] lead_closing = "climaseaice" ClimaSeaIce's rule, ∂t ℵ = (1 − ℵ)/h₀ ∂t 𝓋 on freezing with the cell's whole
++#                                          volume tendency (default); "open_water": Hibler's, only the ice formed in
++#                                          open water (frazil) closes leads, ∂t ℵ = (1 − ℵ) f(0)/h₀
++#                                          (sea_ice_open_water_leads.jl)
++#   [sea_ice] lead_closing_thickness       m: h₀, the thickness of new ice in that rule. Default: ClimaSeaIce's
++#                                          consolidation thickness, 0.05 m, with "climaseaice" (sea_ice_lim2.jl when
++#                                          set); 0.5 m (Hibler) with "open_water". LIM2: hiccrit 0.3 m (NEMO reference,
++#                                          IPSL ORCA2); ORCA-LIM 1.0 m
+ #   [sea_ice] ice_ocean_heat_flux = "lim2" LIM2's bulk ice–ocean heat flux ρ c_p 0.006 u★ (T − T_f), u★ from the ice–ocean
+ #                                          slip, instead of NumericalEarth's three-equation flux ("three_equation")
++lead_closing           = get(sea_ice_settings, "lead_closing", "climaseaice")
++lead_closing in ("climaseaice", "open_water") ||
++    error("[sea_ice] lead_closing must be \"climaseaice\" or \"open_water\", not \"$lead_closing\"")
+ lead_closing_thickness = get(sea_ice_settings, "lead_closing_thickness", nothing)
+ ice_ocean_heat_flux    = get(sea_ice_settings, "ice_ocean_heat_flux", "three_equation")
+ ice_ocean_heat_flux in ("three_equation", "lim2") ||
+     error("[sea_ice] ice_ocean_heat_flux must be \"three_equation\" or \"lim2\", not \"$ice_ocean_heat_flux\"")
+-(!isnothing(lead_closing_thickness) || ice_ocean_heat_flux == "lim2") && include("sea_ice_lim2.jl")
+-
+-if !isnothing(lead_closing_thickness)
++((lead_closing == "climaseaice" && !isnothing(lead_closing_thickness)) || ice_ocean_heat_flux == "lim2") &&
++    include("sea_ice_lim2.jl")
++lead_closing == "open_water" && include("sea_ice_open_water_leads.jl")
++
++if lead_closing == "open_water"
++    h₀ = Float64(something(lead_closing_thickness, 0.5))
++    frazil_heat = Field{Center, Center, Nothing}(child.grid)   # filled from the interface (add_frazil_copy!, below)
++    sea_ice = with_open_water_lead_closing(sea_ice, h₀, frazil_heat)
++    @info "Lead closing: Hibler's, by open-water (frazil) growth only, new ice $h₀ m thick"
++elseif !isnothing(lead_closing_thickness)
+     sea_ice = with_lead_closing_thickness(sea_ice, lead_closing_thickness)
+-    @info "Lead closing: new ice $(lead_closing_thickness) m thick (consolidation thickness unchanged)"
++    @info "Lead closing: ClimaSeaIce's rule with new ice $(lead_closing_thickness) m thick (consolidation thickness unchanged)"
+ end
+ 
+ # nested_sea_ice_simulation sets the GLORYS NaN (land, open water) to zero. Also make the concentration lie in
+@@ -251,6 +297,8 @@ coupled_model = EarthSystemModel(; ocean, sea_ice, land, atmosphere, radiation,
+ 
+ simulation = Simulation(coupled_model; Δt, stop_time)
+ 
++lead_closing == "open_water" && add_frazil_copy!(simulation, coupled_model, frazil_heat)
++
+ wall_time = Ref(time_ns())
+ 
+ function progress(sim)
+@@ -356,4 +404,11 @@ simulation.output_writers[:checkpointer] = Checkpointer(coupled_model;
+ # GPU arrays (small boundary rows, so this is cheap).
+ restart && CUDA.@allowscalar set!(simulation; checkpoint = :latest)
+ 
++# The sea-ice volume budget ([output] sea_ice_budget = true, sea_ice_budget.jl): a conservation check, written daily to
++# sea_ice_volume_budget.csv. Started here, after a restart has set the state.
++if get(output, "sea_ice_budget", false)
++    include("sea_ice_budget.jl")
++    add_sea_ice_budget!(simulation, sea_ice, output_dir; restart)
++end
++
+ run!(simulation)
+diff --git a/sea_ice_budget.jl b/sea_ice_budget.jl
+new file mode 100644
+index 0000000..66e1e05
+--- /dev/null
++++ b/sea_ice_budget.jl
+@@ -0,0 +1,91 @@
++# Ice volume budget of the whole domain ([output] sea_ice_budget = true): a check that the sea ice conserves its volume.
++#
++# Every time step, after the step:
++#   ΔV         change of the ice volume Σ h ℵ A (m³)
++#   thermo     volume made (+) or melted (−) by the thermodynamic step, Σ mass_fluxes.thermodynamics.ice / ρᵢ A Δt
++#   boundary   volume carried in (+) through the open sides by the transport (the remapping's face transports, m³ per
++#              step, on the domain's outer faces; zero on closed sides)
++#   residual   ΔV − thermo − boundary: ice lost or created by anything else (clipping of negative volume, the cut-off of
++#              nearly empty cells, masking, open-boundary halos). Ridging conserves volume and is not in it.
++# Cumulative values are written once a day to sea_ice_volume_budget.csv in the run's folder (km³), with the volume
++# itself, so the residual can be compared with the total and with the two terms.
++#
++# Needs IncrementalRemapping (the face transports); the sums are over the interior, on the device.
++
++using Oceananigans.Operators: Azᶜᶜᶜ
++
++mutable struct SeaIceVolumeBudget{A}
++    area       :: A        # cell areas on the device (Nx × Ny)
++    volume     :: Float64  # volume after the previous step (m³)
++    initial    :: Float64
++    thermo     :: Float64  # cumulative (m³)
++    boundary   :: Float64
++    residual   :: Float64
++    worst_step :: Float64  # largest |residual| of a single step (m³)
++    file       :: String
++    next_write :: Float64  # model time (s) of the next line
++end
++
++function sea_ice_volume(budget, model)
++    h = interior(model.ice_thickness, :, :, 1)
++    ℵ = interior(model.ice_concentration, :, :, 1)
++    return Float64(sum(h .* ℵ .* budget.area))
++end
++
++function boundary_inflow(model)
++    𝔉x = interior(model.advection.transports.x.𝓋, :, :, 1)
++    𝔉y = interior(model.advection.transports.y.𝓋, :, :, 1)
++    return Float64(sum(view(𝔉x, 1, :)) - sum(view(𝔉x, size(𝔉x, 1), :)) +
++                   sum(view(𝔉y, :, 1)) - sum(view(𝔉y, :, size(𝔉y, 2))))
++end
++
++function add_sea_ice_budget!(simulation, sea_ice, output_dir; restart = false)
++    model = sea_ice.model
++    model.advection isa IncrementalRemapping || error("[output] sea_ice_budget needs IncrementalRemapping")
++    grid = model.grid
++    cpu_grid = on_architecture(CPU(), grid)
++    Nx, Ny, Nz = size(grid)
++    area = on_architecture(architecture(grid), [Azᶜᶜᶜ(i, j, Nz, cpu_grid) for i in 1:Nx, j in 1:Ny])
++
++    file = joinpath(output_dir, "sea_ice_volume_budget.csv")
++    budget = SeaIceVolumeBudget(area, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, file, 0.0)
++    budget.volume = budget.initial = sea_ice_volume(budget, model)
++    budget.next_write = model.clock.time + 86400
++
++    if !(restart && isfile(file))
++        open(file, "w") do io
++            println(io, "# Sea-ice volume budget (sea_ice_budget.jl), cumulative from the start of this run segment, km³")
++            println(io, "time_days,volume,delta_volume,thermodynamics,boundary,residual,worst_step_residual")
++        end
++    end
++    @info @sprintf("Sea-ice volume budget: %.1f km³ at the start, written daily to %s", budget.initial / 1e9, file)
++
++    function step_budget!(sim)
++        V = sea_ice_volume(budget, model)
++        Δt = sim.Δt
++        ρ = interior(model.sea_ice_density, :, :, 1)
++        m = interior(model.mass_fluxes.thermodynamics.ice, :, :, 1)
++        thermo = Float64(sum(m ./ ρ .* budget.area)) * Δt
++        boundary = boundary_inflow(model)
++        residual = (V - budget.volume) - thermo - boundary
++
++        budget.thermo += thermo
++        budget.boundary += boundary
++        budget.residual += residual
++        budget.worst_step = max(budget.worst_step, abs(residual))
++        budget.volume = V
++
++        if model.clock.time ≥ budget.next_write
++            open(budget.file, "a") do io
++                @printf(io, "%.4f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n", model.clock.time / 86400, V / 1e9,
++                        (V - budget.initial) / 1e9, budget.thermo / 1e9, budget.boundary / 1e9, budget.residual / 1e9,
++                        budget.worst_step / 1e9)
++            end
++            budget.next_write += 86400
++        end
++        return nothing
++    end
++
++    add_callback!(simulation, step_budget!, IterationInterval(1); name = :sea_ice_budget)
++    return budget
++end
+diff --git a/sea_ice_open_water_leads.jl b/sea_ice_open_water_leads.jl
+new file mode 100644
+index 0000000..b092e14
+--- /dev/null
++++ b/sea_ice_open_water_leads.jl
+@@ -0,0 +1,257 @@
++# Hibler's (1979) lead closing: only the ice that forms in open water closes leads ([sea_ice] lead_closing = "open_water").
++#
++# ClimaSeaIce raises the concentration on freezing as ∂t ℵ = (1 − ℵ)/hᶜ ∂t 𝓋, with ∂t 𝓋 the whole cell's volume tendency
++# (growth under the ice included) and hᶜ its consolidation thickness (0.05 m). Hibler's rule is
++#
++#     ∂t ℵ = (1 − ℵ) f(0) / h₀ ,
++#
++# with f(0) the growth rate of open water and h₀ the thickness of new ice ("lead closing parameter"). In the coupled model
++# open water loses its heat to the ocean, which forms frazil once it reaches the freezing point; NumericalEarth hands
++# that heat to the ice as the frazil heat flux (per cell, < 0 when ice forms). That flux is the cell's open-water
++# growth, (1 − ℵ) f(0) ρᵢ ℒ, so here
++#
++#     ∂t ℵ = max(0, −Q_frazil) / (ρᵢ ℒ h₀)       on freezing (at most the cell's net growth),
++#     ∂t ℵ = ℵ/(2h) ∂t 𝓋                         on melting (ClimaSeaIce's rule, Hibler's),
++#
++# and growth under the ice only thickens it. Values of h₀: Hibler 0.5 m; NEMO's LIM2 reference namelist and IPSL's ORCA2
++# hiccrit 0.3 m; ORCA-LIM (Timmermann et al. 2005) 1.0 m. GLORYS12's value is not published.
++#
++# The thermodynamic kernel is ClimaSeaIce v0.7.4's `_layered_thermodynamic_time_step!` (snow on ice) with the
++# concentration update replaced; everything else (surface solve, snow melt, flooding, mass fluxes) is unchanged. The
++# frazil flux is copied from the sea ice–ocean interface after every time step (add_frazil_copy!), so the ice step uses
++# the flux of the same coupling step as its bottom heat flux. Upstream: a ClimaSeaIce option (issue first; #224).
++
++using ClimaSeaIce: ClimaSeaIce, SeaIceModel
++using ClimaSeaIce.SeaIceThermodynamics: SlabThermodynamics
++
++@eval ClimaSeaIce.SeaIceThermodynamics begin
++
++struct OpenWaterLeadClosing{FT, F}
++    lead_closing_thickness :: FT
++    frazil_heat :: F   # W m⁻² per cell, < 0 when ice forms (copied from the sea ice–ocean interface)
++end
++
++Adapt.adapt_structure(to, e::OpenWaterLeadClosing) =
++    OpenWaterLeadClosing(e.lead_closing_thickness, Adapt.adapt(to, e.frazil_heat))
++
++const OpenWaterLeadsSlab = SlabThermodynamics{<:Any, <:Any, <:Any, <:OpenWaterLeadClosing}
++
++thermodynamic_time_step!(model, ::OpenWaterLeadsSlab, ::Nothing, Δt) =
++    error("lead_closing = \"open_water\" is written for ice with snow (NumericalEarth's default)")
++
++function thermodynamic_time_step!(model, ice_thermodynamics::OpenWaterLeadsSlab, snow_thermodynamics::SlabThermodynamics, Δt)
++    grid = model.grid
++    arch = architecture(grid)
++
++    launch!(arch, grid, :xy,
++            _open_water_layered_thermodynamic_time_step!,
++            model.ice_thickness,
++            model.ice_concentration,
++            grid, Δt,
++            model.clock,
++            model.ice_consolidation_thickness,
++            ice_thermodynamics,
++            snow_thermodynamics,
++            model.phase_transitions,
++            model.sea_ice_density,
++            model.snow_density,
++            model.external_heat_fluxes.top,
++            model.external_heat_fluxes.bottom,
++            model.snow_thickness,
++            model.snowfall,
++            model.mass_fluxes,
++            fields(model))
++
++    return nothing
++end
++
++# Volume and concentration after a thermodynamic step: leads close only by open-water growth `Fʷ` (m/s, per cell),
++# as new ice `h₀` thick; growth under the ice thickens it; melting follows ClimaSeaIce's ℵ/(2h) rule.
++@inline function open_water_volume_update(∂t_𝓋, Fʷ, hⁿ, ℵⁿ, h₀, Δt)
++    𝓋ⁿ = hⁿ * ℵⁿ
++    𝓋⁺ = max(zero(𝓋ⁿ), 𝓋ⁿ + Δt * ∂t_𝓋)
++    ∂t_𝓋 = (𝓋⁺ - 𝓋ⁿ) / Δt
++    melting = ∂t_𝓋 < 0
++
++    ℵᵐ = ℵⁿ + Δt * ifelse(hⁿ > 0, ℵⁿ / (2 * hⁿ), zero(hⁿ)) * ∂t_𝓋
++    Fᵒ = clamp(Fʷ, zero(Fʷ), max(∂t_𝓋, zero(∂t_𝓋)))   # open-water growth, at most the net growth
++    ℵᶠ = ℵⁿ + Δt * Fᵒ / h₀
++    ℵ⁺ = max(zero(ℵⁿ), ifelse(melting, ℵᵐ, ℵᶠ))
++
++    # Ice appearing without frazil in an ice-free cell (should not happen): spread as h₀-thick ice
++    ℵ⁺ = ifelse((ℵ⁺ == 0) & (𝓋⁺ > 0), 𝓋⁺ / h₀, ℵ⁺)
++    h⁺ = ifelse(ℵ⁺ > 0, 𝓋⁺ / ℵ⁺, zero(𝓋⁺))
++    ℵ⁺ = ifelse(h⁺ == 0, zero(ℵ⁺), ℵ⁺)
++
++    # Ridging by the thermodynamic step: cap ℵ at 1 and fold the excess into h, conserving 𝓋
++    h⁺ = ifelse(ℵ⁺ > 1, 𝓋⁺, h⁺)
++    ℵ⁺ = min(ℵ⁺, one(ℵ⁺))
++
++    return h⁺, ℵ⁺
++end
++
++@kernel function _open_water_layered_thermodynamic_time_step!(ice_thickness,
++                                                              ice_concentration,
++                                                              grid,
++                                                              Δt,
++                                                              clock,
++                                                              ice_consolidation_thickness,
++                                                              ice_thermodynamics,
++                                                              snow_thermodynamics,
++                                                              phase_transitions,
++                                                              sea_ice_density,
++                                                              snow_density,
++                                                              top_external_heat_flux,
++                                                              bottom_external_heat_flux,
++                                                              snow_thickness,
++                                                              snowfall,
++                                                              mass_fluxes,
++                                                              model_fields)
++
++    i, j = @index(Global, NTuple)
++
++    @inbounds hiⁿ = ice_thickness[i, j, 1]
++    @inbounds ℵⁿ  = ice_concentration[i, j, 1]
++    @inbounds hᶜ  = ice_consolidation_thickness[i, j, 1]
++    @inbounds hsⁿ = snow_thickness[i, j, 1]
++
++    Viⁿ = hiⁿ * ℵⁿ
++    Vsⁿ = hsⁿ * ℵⁿ
++
++    consolidated_ice = hiⁿ ≥ hᶜ
++
++    liquidus = phase_transitions.liquidus
++    bottom_bc = ice_thermodynamics.heat_boundary_conditions.bottom
++    @inbounds Si = model_fields.S[i, j, 1]
++
++    Tb = bottom_temperature(i, j, grid, bottom_bc, phase_transitions, model_fields)
++    Tm = melting_temperature(liquidus, Si)
++
++    combined_flux = IceSnowConductiveFlux(snow_thermodynamics.internal_heat_flux, ice_thermodynamics.internal_heat_flux)
++    Qic = internal_flux_function(combined_flux, phase_transitions, bottom_bc)
++
++    snow_top_bc = snow_thermodynamics.heat_boundary_conditions.top
++    Tu = snow_thermodynamics.top_surface_temperature
++    Qu = top_external_heat_flux
++
++    Tm = ifelse(hsⁿ > 0, zero(Tm), Tm)
++
++    if !isa(snow_top_bc, PrescribedTemperature)
++        if consolidated_ice
++            @inbounds Tu⁻ = Tu[i, j, 1]
++            Tuⁿ = top_surface_temperature(i, j, grid, snow_top_bc, Tu⁻, Qic, Qu, clock, model_fields)
++            Tuⁿ = min(Tuⁿ, Tm)
++        else
++            Tuⁿ = Tb
++        end
++        @inbounds Tu[i, j, 1] = Tuⁿ
++    end
++
++    @inbounds Tus = Tu[i, j, 1]
++
++    Tsi = interface_temperature(i, j, grid, combined_flux, bottom_bc, phase_transitions, Tus, model_fields)
++    @inbounds ice_thermodynamics.top_surface_temperature[i, j, 1] = Tsi
++
++    Qis = ifelse(consolidated_ice, getflux(Qic, i, j, grid, Tus, clock, model_fields), zero(grid))
++    Qui = getflux(Qu, i, j, grid, Tus, clock, model_fields)
++
++    Qui_per_ice = ifelse(ℵⁿ > 0, Qui / ℵⁿ, zero(Qui))
++
++    δQ = Qui_per_ice - Qis
++    melt_energy = max(zero(δQ), -δQ)
++
++    @inbounds ρs = snow_density[i, j, 1]
++    ℒs = phase_transitions.reference_latent_heat
++
++    snow_energy_capacity = ρs * ℒs * hsⁿ / Δt
++    Qs  = min(melt_energy, snow_energy_capacity)
++    Gs⁻ = Qs / (ρs * ℒs)
++
++    @inbounds ρi = sea_ice_density[i, j, 1]
++    ρiℒ = ρi * ℒs
++    Qbi = getflux(bottom_external_heat_flux, i, j, grid, Tus, clock, model_fields)
++
++    # Open-water growth (frazil), m/s per cell
++    h₀ = ice_thermodynamics.concentration_evolution.lead_closing_thickness
++    @inbounds Qᶠ = ice_thermodynamics.concentration_evolution.frazil_heat[i, j, 1]
++    Fʷ = max(zero(Qᶠ), -Qᶠ) / ρiℒ
++
++    # Snow-melt energy goes with the new concentration (ClimaSeaIce's fixed point, see thermodynamic_time_step.jl);
++    # on freezing the new concentration no longer depends on ∂t𝓋, so that branch is explicit
++    α = (Qui - Qbi) / ρiℒ
++    β = Qs / ρiℒ
++
++    Cᵐ = ifelse(hiⁿ > zero(hiⁿ), ℵⁿ / (2 * hiⁿ), zero(hiⁿ))
++    Kᵐ = Δt * Cᵐ
++    ε  = eps(typeof(β))
++    Dᵐ = 1 - Kᵐ * β
++    ℵᵐ = ifelse(abs(Dᵐ) > ε, (ℵⁿ + Kᵐ * α) / Dᵐ, ℵⁿ + Kᵐ * α)
++    ℵᶠ = min(one(ℵⁿ), ℵⁿ + Δt * Fʷ / h₀)
++
++    ∂t_𝓋ᵐ   = α + β * ℵᵐ
++    melting = ∂t_𝓋ᵐ < zero(∂t_𝓋ᵐ)
++    ℵtmp    = ifelse(melting, ℵᵐ, ℵᶠ)
++
++    Quiᵉᶠᶠ = Qui + Qs * ℵtmp
++    ∂t_𝓋 = ice_melt_freeze_tendency(i, j, 1, grid,
++                                    phase_transitions,
++                                    sea_ice_density,
++                                    Tsi,
++                                    Quiᵉᶠᶠ, Qbi,
++                                    clock, model_fields)
++
++    hiⁿ⁺¹, ℵⁿ⁺¹ = open_water_volume_update(∂t_𝓋, Fʷ, hiⁿ, ℵⁿ, h₀, Δt)
++
++    hsⁿ = ifelse(ℵⁿ⁺¹ > 0, hsⁿ * ℵⁿ / ℵⁿ⁺¹, zero(hsⁿ))
++
++    Gs⁺ = snow_accumulation(i, j, snowfall, ρs, ℵⁿ⁺¹, clock)
++    hs⁺ = hsⁿ + Δt * (Gs⁺ - Gs⁻)
++    hs⁺ = max(zero(hs⁺), hs⁺)
++
++    hiⁿ⁺¹, hs⁺ = snow_ice_formation(hiⁿ⁺¹, hs⁺, ρi, ρs, phase_transitions.liquid_density)
++
++    hs⁺ = ifelse(ℵⁿ⁺¹ ≤ 0, zero(hs⁺), hs⁺)
++
++    @inbounds ice_concentration[i, j, 1] = ℵⁿ⁺¹
++    @inbounds ice_thickness[i, j, 1]     = hiⁿ⁺¹
++    @inbounds snow_thickness[i, j, 1]    = hs⁺
++
++    Psᵃᵇˢ = ρs * Gs⁺ * ℵⁿ⁺¹
++
++    @inbounds begin
++        mass_fluxes.thermodynamics.ice[i, j, 1]  = ρi * (hiⁿ⁺¹ * ℵⁿ⁺¹ - Viⁿ) / Δt
++        mass_fluxes.thermodynamics.snow[i, j, 1] = ρs * (hs⁺ * ℵⁿ⁺¹ - Vsⁿ) / Δt - Psᵃᵇˢ
++        mass_fluxes.intercepted_snowfall[i, j, 1] = Psᵃᵇˢ
++    end
++end
++
++end # @eval
++
++using ClimaSeaIce.SeaIceThermodynamics: OpenWaterLeadClosing
++
++# The sea-ice simulation with its slab thermodynamics' concentration rule replaced by Hibler's, reading the frazil heat
++# from `frazil_heat` (a Field on the sea-ice grid, filled by add_frazil_copy!). As with_lead_closing_thickness
++# (sea_ice_lim2.jl), the model is rebuilt around the same fields, and the simulation around the new model.
++function with_open_water_lead_closing(sea_ice, h₀, frazil_heat)
++    model = sea_ice.model
++    thermodynamics = model.ice_thermodynamics
++    FT = eltype(model.grid)
++    new_thermodynamics = SlabThermodynamics(thermodynamics.top_surface_temperature,
++                                            thermodynamics.heat_boundary_conditions,
++                                            thermodynamics.internal_heat_flux,
++                                            OpenWaterLeadClosing(convert(FT, h₀), frazil_heat))
++    field_values = [name === :ice_thermodynamics ? new_thermodynamics : getfield(model, name)
++                    for name in fieldnames(typeof(model))]
++    new_model = SeaIceModel(field_values...)
++    return Simulation(new_model; Δt = sea_ice.Δt, stop_time = sea_ice.stop_time, verbose = false)
++end
++
++# Copy the frazil heat of the sea ice–ocean interface into `frazil_heat` now and after every time step (the fluxes are
++# computed at the end of each coupled step, in update_state!, and used by the next sea-ice step)
++function add_frazil_copy!(simulation, coupled_model, frazil_heat)
++    source = coupled_model.interfaces.sea_ice_ocean_interface.fluxes.frazil_heat
++    copy_frazil!(sim) = (interior(frazil_heat) .= interior(source); nothing)
++    copy_frazil!(simulation)
++    add_callback!(simulation, copy_frazil!, IterationInterval(1); name = :copy_frazil_heat)
++    return nothing
++end
+-- 
+2.43.0
+
