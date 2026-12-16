@@ -1,0 +1,64 @@
+From 2d3cb58eb4ebafbed1db58bae2cc83fbafe3eba9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 21:58:40 -0500
+Subject: [PATCH] ConformalConic: copy the map by field name when moving its
+ first cell (with_first_cell)
+
+Replaces ntuple(n -> getfield(mapping, n), 10), which relied on the field order (review of #6683).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../conformal_conic_grid.jl                    | 18 ++++++++++++++++++
+ .../distributed_conformal_conic_grid.jl        |  7 ++-----
+ 2 files changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/src/OrthogonalSphericalShellGrids/conformal_conic_grid.jl b/src/OrthogonalSphericalShellGrids/conformal_conic_grid.jl
+index f44b9cc..f823525 100644
+--- a/src/OrthogonalSphericalShellGrids/conformal_conic_grid.jl
++++ b/src/OrthogonalSphericalShellGrids/conformal_conic_grid.jl
+@@ -24,6 +24,24 @@ struct ConformalConic{FT}
+     Δy :: FT
+ end
+ 
++# The same map with its first cell at `(x₁, y₁)`: every other field copied by name
++function with_first_cell(map::ConformalConic{FT}, x₁, y₁) where FT
++    return ConformalConic(map.central_longitude,
++                          map.latitude_of_origin,
++                          map.standard_parallel_1,
++                          map.standard_parallel_2,
++                          map.false_easting,
++                          map.false_northing,
++                          map.radius,
++                          map.cone_constant,
++                          map.scale_constant,
++                          map.origin_radius,
++                          convert(FT, x₁),
++                          convert(FT, y₁),
++                          map.Δx,
++                          map.Δy)
++end
++
+ const ConformalConicGrid{FT, TX, TY, TZ, Z} =
+     OrthogonalSphericalShellGrid{FT, TX, TY, TZ, Z,
+                                  <:ConformalConic} where {FT, TX, TY, TZ, Z}
+diff --git a/src/OrthogonalSphericalShellGrids/distributed_conformal_conic_grid.jl b/src/OrthogonalSphericalShellGrids/distributed_conformal_conic_grid.jl
+index 3cede97..545192b 100644
+--- a/src/OrthogonalSphericalShellGrids/distributed_conformal_conic_grid.jl
++++ b/src/OrthogonalSphericalShellGrids/distributed_conformal_conic_grid.jl
+@@ -5,11 +5,8 @@ const DistributedConformalConicGrid{FT, TX, TY, TZ, Z, CC, FC, CF, FF} =
+     OrthogonalSphericalShellGrid{FT, TX, TY, TZ, Z, <:ConformalConic, CC, FC, CF, FF, <:Distributed}
+ 
+ # The map with its first cell moved by `(i₀, j₀)` cells
+-function shift_conformal_conic(mapping::ConformalConic, i₀, j₀)
+-    x₁ = mapping.x₁ + i₀ * mapping.Δx
+-    y₁ = mapping.y₁ + j₀ * mapping.Δy
+-    return ConformalConic(ntuple(n -> getfield(mapping, n), 10)..., x₁, y₁, mapping.Δx, mapping.Δy)
+-end
++shift_conformal_conic(mapping::ConformalConic, i₀, j₀) =
++    with_first_cell(mapping, mapping.x₁ + i₀ * mapping.Δx, mapping.y₁ + j₀ * mapping.Δy)
+ 
+ # The number of cells before the rank's first cell, in x and y
+ function rank_offsets(arch::Distributed, (Nx, Ny, _))
+-- 
+2.43.0
+
