@@ -6,17 +6,21 @@
 # must be at least the radius of dependence after k substeps (plus the stencil of the last halo fill).
 #
 # This script measures that radius directly, on one serial grid: from a spun-up EVP state it runs one momentum step
-# of k substeps twice, once as is and once with one cell of one variable nudged (u, v, σ₁₁, σ₁₂ or α), and reports the
-# largest distance (in cells, max(|Δi|, |Δj|)) at which u, v or σ differ at all (any non-zero difference: floating-point
-# dependence, not magnitude). The radius per substep is the halo budget per substep. Done with and without Coriolis,
-# since the second velocity component of a substep sees the first one's new value through the Coriolis term.
+# of k substeps twice, once as is and once with one cell of one variable changed (u, v, σ₁₁, σ₁₂ or α), and reports the
+# largest distance (in cells, max(|Δi|, |Δj|)) at which u, v or σ are affected. Two ways of changing the cell:
+#   "nan"    the cell is set to NaN, which survives any arithmetic: the radius is the exact domain of dependence
+#            (16 Dec: the first version used only a nudge, whose influence decays by ~1/α per substep and rounds to
+#            exactly zero a few cells out, so its radius is only a lower bound)
+#   "nudge"  a 1e-6 relative change; any non-zero difference counts (a lower bound, for comparison)
+# The radius per substep is the halo budget per substep. Done with and without Coriolis, since the second velocity
+# component of a substep sees the first one's new value through the Coriolis term.
 #
 # The reading of the code (16 Dec) predicts up to 3 cells per substep with Coriolis (σ from u, v: 1; first component:
 # 2; second component through Coriolis from the first: 3), more than the 2 of 2 × substeps + 3.
 #
 # Run (CPU, a few minutes), in a folder whose environment has ClimaSeaIce (e.g. a PanArcticShenanigans worktree):
 #   julia --project=. ../panarctic-tools/sandbox/evp_halo_budget.jl
-# Prints a table: perturbed variable, f, k, radius, radius / k.
+# Prints a table: perturbed variable, f, k, NaN radius and radius / k, nudge radius.
 
 using Oceananigans
 using Oceananigans.Units
@@ -73,11 +77,11 @@ end
 
 halo_budget_copy!(to, from) = foreach(k -> to[k] .= from[k], keys(from))
 
-# Distance (in cells) of the farthest non-zero difference between two interior arrays
+# Distance (in cells) of the farthest cell where `b` differs from `a` (NaN in `b` counts as different)
 function halo_budget_radius(a, b, i₀, j₀)
     r = -1
     for j in axes(a, 2), i in axes(a, 1)
-        a[i, j] != b[i, j] && (r = max(r, abs(i - i₀), abs(j - j₀)))
+        (isnan(b[i, j]) || a[i, j] != b[i, j]) && (r = max(r, abs(i - i₀), abs(j - j₀)))
     end
     return r
 end
@@ -91,7 +95,7 @@ function halo_budget_spun_up_state(f)
     return Dict(name => copy(a) for (name, a) in halo_budget_state(spin))
 end
 
-function halo_budget_measure(start, variable, k, f)
+function halo_budget_measure(start, variable, k, f, how)
     model = halo_budget_model(k, f)
     state = halo_budget_state(model)
 
@@ -107,7 +111,9 @@ function halo_budget_measure(start, variable, k, f)
     H = 7
     i, j = halo_budget_centre + H, halo_budget_centre + H   # parent index of the middle cell
     for (name, a) in state                                   # nudge the variable (and its time-stepper copy)
-        (name == variable || endswith(name, ".$variable")) && (a[i, j, 1] *= 1 + 1e-6; a[i, j, 1] += 1e-12)
+        if name == variable || endswith(name, ".$variable")
+            how == "nan" ? (a[i, j, 1] = NaN) : (a[i, j, 1] *= 1 + 1e-6; a[i, j, 1] += 1e-12)
+        end
     end
     time_step_momentum!(model, model.dynamics, halo_budget_Δt)
     nudged = outputs(model)
@@ -115,11 +121,12 @@ function halo_budget_measure(start, variable, k, f)
     return maximum(halo_budget_radius(reference[n], nudged[n], halo_budget_centre, halo_budget_centre) for n in keys(reference))
 end
 
-println("variable   f        k   radius  radius/k")
+println("variable   f        k   NaN radius  radius/k   nudge radius")
 for f in (0.0, 1.4e-4)
     start = halo_budget_spun_up_state(f)
-    for variable in ("u", "v", "σ₁₁", "σ₁₂", "α"), k in (1, 2, 3, 4, 6, 10)
-        r = halo_budget_measure(start, variable, k, f)
-        @printf("%-8s %7.1e  %3d  %6d  %8.2f\n", variable, f, k, r, r / k)
+    for variable in ("u", "v", "σ₁₁", "σ₁₂"), k in (1, 2, 3, 4, 6, 10, 15, 20)
+        r = halo_budget_measure(start, variable, k, f, "nan")
+        q = halo_budget_measure(start, variable, k, f, "nudge")
+        @printf("%-8s %7.1e  %3d  %10d  %8.2f  %13d\n", variable, f, k, r, r / k, q)
     end
 end
