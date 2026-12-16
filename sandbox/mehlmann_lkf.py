@@ -28,6 +28,13 @@ from scipy.io import netcdf_file
 warnings.filterwarnings("ignore")
 
 folder = sys.argv[1]
+# Accept the unzipped folder or any folder above it (unzip may add a top-level directory)
+for root, dirs, _ in os.walk(folder):
+    if os.path.isfile(os.path.join(root, "analysis", "lkf_tools", "lkf_detection.py")):
+        folder = root
+        break
+else:
+    sys.exit(f"No analysis/lkf_tools/lkf_detection.py under {folder}: unzip kj58y3sdtk-1.zip there first")
 
 
 def load_lkf_detection(path):

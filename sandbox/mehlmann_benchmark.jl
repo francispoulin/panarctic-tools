@@ -40,7 +40,8 @@
 #
 # Run on a GPU (the 2 km cases are slow on a CPU), in a PanArcticShenanigans worktree:
 #   MEHLMANN_ARCH=GPU julia --project=. ../panarctic-tools/sandbox/mehlmann_benchmark.jl
-# MEHLMANN_CASES=8km_150,4km_150 runs only those. Prints a table per case; writes mehlmann_<case>.jld2 (h, A, u, v,
+# The same command then draws the maps and, if the paper's data is unzipped in ./mehlmann_data (or MEHLMANN_DATA),
+# counts the LKFs of MITgcm, CICE and ours (mehlmann_lkf.txt, .png). MEHLMANN_CASES=8km_150,4km_150 runs only those. Prints a table per case; writes mehlmann_<case>.jld2 (h, A, u, v,
 # shear and divergence at cell centres, day 2) and mehlmann_<case>.bin (for sandbox/mehlmann_plot.py).
 
 using Oceananigans
@@ -182,4 +183,24 @@ for case in mehlmann_cases
     @printf("%-12s  %-3s  %10.3f  %12.4f  %11.3f  %15.3f  %5.3f  %5.3f  %8.1e  %8.0f\n", r.case, r.nans ? "yes" : "no",
             r.maxspeed, r.mean_shear, r.p99_shear, r.frac_shear, r.minA, r.maxh, r.dV, r.wall)
 end
-println("Fields: mehlmann_<case>.jld2; maps: python3 ../panarctic-tools/sandbox/mehlmann_plot.py mehlmann_*.bin")
+# Maps and LKF counts in the same command: needs python3 with numpy, scipy, matplotlib, scikit-image, and for the
+# counts the paper's data unzipped in MEHLMANN_DATA (default ./mehlmann_data)
+mehlmann_bins = ["mehlmann_$case.bin" for case in mehlmann_cases]
+try
+    run(`python3 $(joinpath(@__DIR__, "mehlmann_plot.py")) $mehlmann_bins`)
+catch e
+    @warn "Maps failed: $e"
+end
+mehlmann_data = get(ENV, "MEHLMANN_DATA", "mehlmann_data")
+if isdir(mehlmann_data)
+    try
+        run(pipeline(`python3 $(joinpath(@__DIR__, "mehlmann_lkf.py")) $mehlmann_data $mehlmann_bins`,
+                     stdout = "mehlmann_lkf.txt"))
+        print(read("mehlmann_lkf.txt", String))
+    catch e
+        @warn "LKF detection failed: $e"
+    end
+else
+    println("No $mehlmann_data: unzip the paper's data (Mendeley kj58y3sdtk-1.zip) there for the LKF counts")
+end
+println("Files: mehlmann_<case>.jld2/.bin, mehlmann_shear.png, mehlmann_thickness.png, mehlmann_lkf.png/.txt")
