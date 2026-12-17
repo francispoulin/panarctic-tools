@@ -1,0 +1,1094 @@
+From 66b26dee6a0381c9b37e88dce9a6e6035554253c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 06:34:29 -0500
+Subject: [PATCH] Gateway analyses: Bering head and geometry, Fram Strait
+ section, the Arctic's volume budget
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Four analyses, each model against GLORYS, used for the December gateway work:
+- analysis/bering_head.jl: the daily sea-level difference across Bering Strait (northern Bering
+  Sea minus southern Chukchi Sea boxes), which drives its inflow; report by month, correlation.
+- analysis/bering_geometry.jl: the sea floor in and around the strait on both grids (width, area,
+  ∫h^(3/2)dy, depths) along sections and in the boxes; the model through the faces its
+  transports use.
+- analysis/fram_section.jl: T, S and velocity across Fram Strait through the transport faces, and
+  the freshwater transport split by side and depth into volume and salinity parts; --day0 for
+  the initial state against GLORYS on the start date.
+- analysis/arctic_budget.jl: the volume budget of the Arctic through Bering, the Barents Sea
+  opening, Fram Strait and the Archipelago's three channels, each split into a surface-referenced
+  and a shear part, with the sea-level drop across it. A channel with no open face on the grid
+  (narrower than the cells) is now taken as closed (zero transport), with a warning, instead of
+  stopping the script.
+
+Tests (validation group): each runs on the CI run and writes its report and figure.
+README: the four commands under Validation.
+
+From panarctic-tools patches 225–227, 230, 231, 237, 238, 241, 243, 245, 246.
+---
+ README.md                   |   9 ++
+ analysis/arctic_budget.jl   | 264 +++++++++++++++++++++++++++++++++
+ analysis/bering_geometry.jl | 283 ++++++++++++++++++++++++++++++++++++
+ analysis/bering_head.jl     | 149 +++++++++++++++++++
+ analysis/fram_section.jl    | 269 ++++++++++++++++++++++++++++++++++
+ test/README.md              |   2 +-
+ test/runtests.jl            |  16 ++
+ 7 files changed, 991 insertions(+), 1 deletion(-)
+ create mode 100644 analysis/arctic_budget.jl
+ create mode 100644 analysis/bering_geometry.jl
+ create mode 100644 analysis/bering_head.jl
+ create mode 100644 analysis/fram_section.jl
+
+diff --git a/README.md b/README.md
+index 58298a8..94802a3 100644
+--- a/README.md
++++ b/README.md
+@@ -83,6 +83,15 @@ The mean circulation in four layers (0–50, 50–200, 200–500 m and below), m
+ julia +1.13 --project=. analysis/circulation_maps.jl [config.toml] [--from yyyy-mm-dd] [--to yyyy-mm-dd] [--zoom pacific]
+ ```
+ 
++Four analyses look at the gateways more closely, each model against GLORYS (`--from`, `--to` for the period; `--output-dir` to read a run's own folder):
++
++```bash
++julia +1.13 --project=. analysis/bering_head.jl     [config.toml]   # the sea-level difference across Bering Strait, which drives its inflow
++julia +1.13 --project=. analysis/bering_geometry.jl [config.toml]   # the sea floor in and around the strait: width, area, depth
++julia +1.13 --project=. analysis/fram_section.jl    [config.toml]   # T, S and velocity across Fram Strait, and where the freshwater transport differs
++julia +1.13 --project=. analysis/arctic_budget.jl   [config.toml]   # the Arctic's volume budget through its gateways and the Archipelago's channels
++```
++
+ ## Figures and movies
+ 
+ Plotting is separate from the model run. There is one script per figure or movie; each takes the same config file as `panarctic.jl` and writes to `figure_dir/<experiment>/` (default `figures/test/`), separate from the model output:
+diff --git a/analysis/arctic_budget.jl b/analysis/arctic_budget.jl
+new file mode 100644
+index 0000000..0d268f7
+--- /dev/null
++++ b/analysis/arctic_budget.jl
+@@ -0,0 +1,264 @@
++# The Arctic's volume budget through its gateways, model against GLORYS: where the water comes in and where it leaves,
++# and, for each gateway, whether its transport is carried by the sea-surface slope across it or by the density
++# structure (vertical shear).
++#
++#   julia --project=. analysis/arctic_budget.jl config.toml [--from yyyy-mm-dd] [--to yyyy-mm-dd] [--every 2]
++#                     [--output-dir run folder]
++#
++# The Arctic box: Bering Strait, Barents Sea opening, Fram Strait (sections.toml) and the Archipelago's three channels,
++# Nares Strait (Kennedy Channel), Jones Sound and Lancaster Sound (the sections of analysis/archipelago.jl). All
++# positive into the Arctic, so their sum is the net inflow into the box: close to zero, minus what river runoff and
++# precipitation − evaporation add (~0.1–0.2 Sv), plus the box's volume change; the Fury and Hecla Strait (Foxe Basin to
++# the Gulf of Boothia) is not closed. Davis Strait is listed for reference (Baffin Bay lies between it and the channels).
++# Fram Strait also west and east of 0°E (outflow side, inflow side).
++#
++# For each section, per day, through the faces the transports use (transports.jl section_faces, open_face; GLORYS on
++# its own 1/12° grid with validation/glorys.jl, as its gateway transports):
++#   total      Q   = Σ v A                       (v: velocity across the section, A: face area)
++#   surface    Q_s = Σ v_top A                   each column moving with its top level's velocity: the part set by the
++#                                                sea-surface slope across the section (geostrophically)
++#   shear      Q_z = Q − Q_s = Σ (v − v_top) A   the part set by the density structure (thermal wind, relative to the
++#                                                surface) and by bottom friction
++#   Δη = η(first end) − η(last end): the sea-level drop across the section, walking from its first waypoint to its last,
++#        each end the mean of η next to the two open faces nearest it. Positive Δη drives positive (into the Arctic)
++#        surface geostrophic flow, v = −(g/f) ∂η/∂s.
++# A depth-mean / deviation split would not do: the deviation integrates to zero in every column, so all of the net
++# volume would be "barotropic". The surface reference ties the first part to the free surface directly.
++#
++# Days: the model's daily averages from --from to --to (default: the whole run) every --every days; GLORYS on those of
++# the same days that have its gateway transports (analysis/validation_diagnostics.jl GLORYS --run).
++# Writes arctic_budget_<from>_<to>.md and .jld2 (daily values) to `output_dir`, arctic_budget_<from>_<to>.png (daily
++# totals, model and GLORYS) to `figure_dir`. CPU only.
++
++include("../config.jl")
++include("../validation_config.jl")   # command_line_option
++include("../domain.jl")              # φ_south: GLORYS's domain-wide files (validation/glorys.jl)
++include("../transports.jl")          # section_waypoints, section_faces, open_face, unit_vector, dot3
++include("../validation/glorys.jl")   # glorys_section_grid, glorys_section_fields, glorys_transport_dir, read_glorys
++
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Models.HydrostaticFreeSurfaceModels: update_zstar_scaling!
++using Oceananigans.BoundaryConditions: fill_halo_regions!
++using Oceananigans.Operators: Axᶠᶜᶜ, Ayᶜᶠᶜ
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
++using CairoMakie, Dates, JLD2, Printf
++
++const abg_box_sections = ["bering_strait", "barents_sea_opening", "fram_strait", "nares_strait", "jones_sound", "lancaster_sound"]
++const abg_archipelago = [("nares_strait",    [-62.0, -72.0], [80.6, 80.3]),    # as analysis/archipelago.jl
++                         ("jones_sound",     [-84.0, -84.0], [77.0, 75.7]),
++                         ("lancaster_sound", [-88.0, -88.0], [75.3, 73.0])]
++abg_sections = vcat([(name, Float64.(section_waypoints()[name]["lon"]), Float64.(section_waypoints()[name]["lat"]))
++                     for name in ("bering_strait", "barents_sea_opening", "fram_strait")],
++                    abg_archipelago,
++                    [("davis_strait", Float64.(section_waypoints()["davis_strait"]["lon"]),
++                      Float64.(section_waypoints()["davis_strait"]["lat"]))])
++const abg_quantities = ("total", "surface", "shear", "west", "east", "head")
++
++abg_every = parse(Int, command_line_option("every", "2"))
++abg_from  = Date(command_line_option("from", string(Date(config["time"]["start_date"]))))
++abg_to    = Date(command_line_option("to", string(Date(DateTime(config["time"]["end_date"]) - Millisecond(1)))))
++
++#####
++##### A section's faces, ordered from its first waypoint, and one day's numbers through them
++#####
++
++# Open faces (at the surface) of a section: (i, j, :u or :v, sign, longitude), ordered by distance from the first waypoint
++function abg_faces(grid, lons, lats)
++    sᵘ, sᵛ = section_faces(on_architecture(CPU(), grid), lons, lats)
++    Nz = size(grid, 3)
++    location(kind) = kind == :u ? (Face(), Center(), Center()) : (Center(), Face(), Center())
++    faces = vcat([(Tuple(I)..., :u, Int(sᵘ[I])) for I in findall(!=(0), sᵘ)],
++                 [(Tuple(I)..., :v, Int(sᵛ[I])) for I in findall(!=(0), sᵛ)])
++    faces = filter(f -> open_face(f[1], f[2], Nz, grid, location(f[3])...), faces)
++    # A channel narrower than the grid is closed: nothing passes it, so its transports are zero and its head unknown
++    if isempty(faces)
++        @warn "Section through ($(first(lons)), $(first(lats))): no open face on this grid, taken as closed"
++        return Tuple{Int, Int, Symbol, Int, Float64}[]
++    end
++    start = unit_vector(first(lons), first(lats))
++    λ(f) = λnode(f[1], f[2], 1, grid, location(f[3])...)
++    φ(f) = φnode(f[1], f[2], 1, grid, location(f[3])...)
++    distance(f) = acos(clamp(dot3(unit_vector(λ(f), φ(f)), start), -1.0, 1.0))
++    faces = sort(faces; by = distance)
++    return [(f..., mod(λ(f) + 180, 360) - 180) for f in faces]
++end
++
++# Total, surface-referenced and shear transports (Sv) and, for Fram, west and east of 0°E
++function abg_transports(grid, faces, u, v)
++    Nz = size(grid, 3)
++    total = surface = west = east = 0.0
++    for (i, j, kind, s, λ) in faces
++        loc = kind == :u ? (Face(), Center(), Center()) : (Center(), Face(), Center())
++        top = s * (kind == :u ? u[i, j, Nz] : v[i, j, Nz])
++        column = column_area = 0.0
++        for k in Nz:-1:1
++            open_face(i, j, k, grid, loc...) || break
++            A = kind == :u ? Axᶠᶜᶜ(i, j, k, grid) : Ayᶜᶠᶜ(i, j, k, grid)
++            column += s * (kind == :u ? u[i, j, k] : v[i, j, k]) * A
++            column_area += A
++        end
++        total += column; surface += top * column_area
++        λ < 0 ? (west += column) : (east += column)
++    end
++    return (; total = 1e-6total, surface = 1e-6surface, shear = 1e-6(total - surface), west = 1e-6west, east = 1e-6east)
++end
++
++# η next to a face (the two cells it separates), from a function η(i, j)
++abg_face_η(η, (i, j, kind)) = kind == :u ? (η(i - 1, j) + η(i, j)) / 2 : (η(i, j - 1) + η(i, j)) / 2
++
++# Sea-level drop from the first end to the last (m): the mean over the two open faces nearest each end
++function abg_head(η, faces)
++    n = min(2, length(faces) ÷ 2)
++    n == 0 && return NaN
++    first_end = sum(abg_face_η(η, f) for f in faces[1:n]) / n
++    last_end  = sum(abg_face_η(η, f) for f in faces[end-n+1:end]) / n
++    return first_end - last_end
++end
++
++abg_series() = Dict(q => Float64[] for q in abg_quantities)
++function abg_record!(series, numbers, head)
++    for q in ("total", "surface", "shear", "west", "east")
++        push!(series[q], getproperty(numbers, Symbol(q)))
++    end
++    push!(series["head"], head)
++end
++
++#####
++##### Model
++#####
++
++abg_saved = Dict(name => FieldTimeSeries(ocean_output_file, name; backend = OnDisk()) for name in ("u", "v", "η"))
++abg_grid  = abg_saved["u"].grid
++abg_times = abg_saved["u"].times
++abg_start = DateTime(config["time"]["start_date"])
++abg_window = Millisecond(round(Int, config["output"]["average_hours"] * 3600_000))
++abg_date(n) = Date(abg_start + Millisecond(round(Int, 1000 * abg_times[n])) - abg_window)
++abg_chosen = [n for n in findall(>(0), abg_times) if abg_from ≤ abg_date(n) ≤ abg_to][1:abg_every:end]
++isempty(abg_chosen) && error("No daily average of $experiment between $abg_from and $abg_to")
++
++abg_model_faces = Dict(name => abg_faces(abg_grid, lons, lats) for (name, lons, lats) in abg_sections)
++abg_u, abg_v = XFaceField(abg_grid), YFaceField(abg_grid)
++abg_model = Dict(name => abg_series() for (name, _, _) in abg_sections)
++abg_model_dates = Date[]
++for (abg_k, n) in enumerate(abg_chosen)
++    interior(abg_u) .= interior(abg_saved["u"][n])
++    interior(abg_v) .= interior(abg_saved["v"][n])
++    update_zstar_scaling!(abg_grid, abg_saved["η"][n])
++    model_η = Array(interior(abg_saved["η"][n]))
++    for (name, _, _) in abg_sections
++        faces = abg_model_faces[name]
++        abg_record!(abg_model[name], abg_transports(abg_grid, faces, abg_u, abg_v),
++                    abg_head((i, j) -> Float64(model_η[i, j, 1]), faces))
++    end
++    push!(abg_model_dates, abg_date(n))
++    abg_k % 10 == 0 && @info @sprintf("Model: %d / %d days (%s)", abg_k, length(abg_chosen), abg_date(n))
++end
++
++#####
++##### GLORYS, on the same days that have its gateway transports
++#####
++
++abg_glorys_dates = filter(date -> isfile(joinpath(glorys_transport_dir(config), "$date.jld2")), abg_model_dates)
++isempty(abg_glorys_dates) && error("No GLORYS gateway transports for these days: analysis/validation_diagnostics.jl GLORYS --run $config_file")
++length(abg_glorys_dates) < length(abg_model_dates) &&
++    @warn "GLORYS on $(length(abg_glorys_dates)) of the $(length(abg_model_dates)) model days: means over the common days only"
++
++abg_glorys = Dict(name => abg_series() for (name, _, _) in abg_sections)
++function abg_glorys_η(zos, grid, i, j)
++    λ = mod(λnode(i, j, 1, grid, Center(), Center(), Center()) + 180, 360) - 180
++    φ = φnode(i, j, 1, grid, Center(), Center(), Center())
++    return zos.data[argmin(abs.(zos.lon .- λ)), argmin(abs.(zos.lat .- φ))]
++end
++# Each section's GLORYS grid and faces once; then day by day, GLORYS's η (zos) read once from its domain-wide file (one
++# file per day for all sections, not one small box per section and day) and taken at the nearest point
++abg_glorys_sections = Dict(name => begin
++                               grid, region, levels = glorys_section_grid(lons, lats, first(abg_glorys_dates))
++                               (; grid, region, levels, faces = abg_faces(grid, lons, lats))
++                           end for (name, lons, lats) in abg_sections)
++for (abg_k, date) in enumerate(abg_glorys_dates)
++    zos = read_glorys(:free_surface, GLORYSDaily(), glorys_domain_region(); date = DateTime(date))
++    for (name, _, _) in abg_sections
++        (; grid, region, levels, faces) = abg_glorys_sections[name]
++        u, v, _, _ = glorys_section_fields(grid, region, levels, date)
++        abg_record!(abg_glorys[name], abg_transports(grid, faces, u, v),
++                    abg_head((i, j) -> abg_glorys_η(zos, grid, i, j), faces))
++    end
++    abg_k % 5 == 0 && @info @sprintf("GLORYS: %d / %d days (%s)", abg_k, length(abg_glorys_dates), date)
++end
++
++#####
++##### Table: means over the common days
++#####
++
++abg_common = [d ∈ abg_glorys_dates for d in abg_model_dates]
++abg_mean(x) = (y = filter(isfinite, x); isempty(y) ? NaN : sum(y) / length(y))
++abg_model_mean(name, q)  = abg_mean(abg_model[name][q][abg_common])
++abg_glorys_mean(name, q) = abg_mean(abg_glorys[name][q])
++
++abg_name = "arctic_budget_$(abg_from)_$(abg_to)"
++abg_report = IOBuffer()
++println(abg_report, "# Arctic volume budget: $experiment against GLORYS\n")
++println(abg_report, "Means over $(length(abg_glorys_dates)) days, $(first(abg_glorys_dates)) to $(last(abg_glorys_dates)) ",
++        "(every $abg_every days; daily means). Sv, positive into the Arctic. Q = Q_s + Q_z: Q_s each column moving with its ",
++        "surface velocity (set by the sea-surface slope across the section), Q_z the shear relative to the surface ",
++        "(density structure, friction). Δη: sea-level drop across the section from its first waypoint to its last (cm); ",
++        "positive drives flow into the Arctic.\n")
++println(abg_report, "| Section | Q model | Q GLORYS | ΔQ | Q_s model | Q_s GLORYS | Q_z model | Q_z GLORYS | Δη model (cm) | Δη GLORYS (cm) |")
++println(abg_report, "|---|---|---|---|---|---|---|---|---|---|")
++for (name, _, _) in abg_sections
++    Qm, Qg = abg_model_mean(name, "total"), abg_glorys_mean(name, "total")
++    println(abg_report, @sprintf("| %s | %.2f | %.2f | %+.2f | %.2f | %.2f | %.2f | %.2f | %.1f | %.1f |", name,
++                                 Qm, Qg, Qm - Qg, abg_model_mean(name, "surface"), abg_glorys_mean(name, "surface"),
++                                 abg_model_mean(name, "shear"), abg_glorys_mean(name, "shear"),
++                                 100abg_model_mean(name, "head"), 100abg_glorys_mean(name, "head")))
++end
++abg_box(source_mean) = sum(source_mean(name, "total") for name in abg_box_sections)
++abg_caa(source_mean) = sum(source_mean(name, "total") for (name, _, _) in abg_archipelago)
++println(abg_report, @sprintf("| **Archipelago (Nares + Jones + Lancaster)** | %.2f | %.2f | %+.2f | | | | | | |",
++                             abg_caa(abg_model_mean), abg_caa(abg_glorys_mean), abg_caa(abg_model_mean) - abg_caa(abg_glorys_mean)))
++println(abg_report, @sprintf("| **Net into the box** (Bering + BSO + Fram + Archipelago) | %.2f | %.2f | %+.2f | | | | | | |",
++                             abg_box(abg_model_mean), abg_box(abg_glorys_mean), abg_box(abg_model_mean) - abg_box(abg_glorys_mean)))
++println(abg_report, "\nFram Strait by side (Sv): west of 0°E (outflow side) model ",
++        @sprintf("%.2f, GLORYS %.2f; east (inflow side) model %.2f, GLORYS %.2f.",
++                 abg_model_mean("fram_strait", "west"), abg_glorys_mean("fram_strait", "west"),
++                 abg_model_mean("fram_strait", "east"), abg_glorys_mean("fram_strait", "east")))
++println(abg_report, "\nNet into the box should be near zero minus runoff and P − E (~0.1–0.2 Sv) plus the box's volume ",
++        "change; the Fury and Hecla Strait is not closed. Davis is for reference only. Δη of the model and GLORYS have ",
++        "different references, but a drop across one section does not depend on them.")
++abg_report_file = joinpath(output_dir, "$abg_name.md")
++write(abg_report_file, take!(abg_report))
++print(read(abg_report_file, String))
++
++jldopen(joinpath(output_dir, "$abg_name.jld2"), "w") do file
++    file["experiment"] = experiment
++    file["model/dates"] = string.(abg_model_dates)
++    file["glorys/dates"] = string.(abg_glorys_dates)
++    for (name, lons, lats) in abg_sections
++        file["sections/$name/lon"], file["sections/$name/lat"] = lons, lats
++        for q in abg_quantities
++            file["model/$name/$q"] = abg_model[name][q]
++            file["glorys/$name/$q"] = abg_glorys[name][q]
++        end
++    end
++end
++
++#####
++##### Figure: daily totals per section, model and GLORYS (line style and markers, not only colour)
++#####
++
++abg_elapsed(dates) = [Dates.value(d - first(abg_model_dates)) for d in dates]
++abg_figure = Figure(size = (1500, 1000))
++Label(abg_figure[0, 1:3], "$experiment: volume transport into the Arctic (Sv), model (solid, circles) and GLORYS (dashed, triangles)";
++      fontsize = 16)
++for (p, (name, _, _)) in enumerate(abg_sections)
++    ax = Axis(abg_figure[(p - 1) ÷ 3 + 1, (p - 1) % 3 + 1]; title = name, ylabel = "Sv")
++    scatterlines!(ax, abg_elapsed(abg_model_dates), abg_model[name]["total"]; color = :black, marker = :circle, markersize = 5,
++                  label = "model")
++    scatterlines!(ax, abg_elapsed(abg_glorys_dates), abg_glorys[name]["total"]; color = :darkorange, linestyle = :dash,
++                  marker = :utriangle, markersize = 6, label = "GLORYS")
++    p == 1 && axislegend(ax; position = :lb)
++    ax.xlabel = "days since $(first(abg_model_dates))"
++end
++abg_figure_file = joinpath(figure_dir, "$abg_name.png")
++save(abg_figure_file, abg_figure)
++@info "Wrote $abg_report_file, $(joinpath(output_dir, "$abg_name.jld2")) and $abg_figure_file"
+diff --git a/analysis/bering_geometry.jl b/analysis/bering_geometry.jl
+new file mode 100644
+index 0000000..46ccb0d
+--- /dev/null
++++ b/analysis/bering_geometry.jl
+@@ -0,0 +1,283 @@
++# The sea floor in and around Bering Strait, model against GLORYS: is the model's passage smaller or shallower? With
++# bering_head.md (a larger head than GLORYS's, a weaker inflow), a smaller or shallower passage would explain part of
++# the deficit without more friction per unit area.
++#
++#   julia --project=. analysis/bering_geometry.jl config.toml [--output-dir run folder]
++#
++# Mass conservation fixes that what enters through the strait leaves the Chukchi Sea, not how much enters for a given
++# head: that is set by what resists the flow. If the along-strait pressure gradient is balanced by quadratic bottom drag,
++# g Δη / L = Cd u² / h, so u = √(g Δη h / (Cd L)) and the transport per unit width is u h ∝ h^(3/2): at the same head
++# and Cd, the transport scales with ∫ h^(3/2) dy across the section, which weighs depth more than area does. Shallower
++# water also feels the same drag more. The table gives, for each section, the wet width, the area ∫ h dy, ∫ h^(3/2) dy,
++# the mean and deepest depth; for each box (those of bering_head.jl and the strait between them) the wet area, mean
++# depth and volume.
++#
++# Model, two ways:
++#   - sampled: the column depth of the nearest cell centre every km along the section (as for GLORYS), and
++#   - faces: the u and v faces the section crosses (transports.jl's section_faces, as the model's transports use them),
++#     with their wet areas from the grid (partial cells included): what the model's flow actually passes through. A
++#     section at an angle to the grid crosses a staircase of faces longer than the section (by up to √2); widths, areas
++#     and ∫ h^(3/2) dy are scaled by the section's length over the staircase's (the factor is in the table).
++# GLORYS: its deptho (1/12°, nearest point every km). Each section's ends should be on land on both grids (warned
++# otherwise; the waypoints are approximate).
++#
++# Only the model's grid is needed (from arctic_ocean.jld2): any run on the same grid gives the same answer. Writes
++# bering_geometry.md to `output_dir` and bering_geometry.png to `figure_dir` (depth maps on one colour scale, the
++# sections, and the depth along each section). CPU only.
++
++include("../config.jl")
++include("../validation_config.jl")   # command_line_option, data_dir
++include("../domain.jl")              # φ_south (for glorys_domain_region)
++include("../transports.jl")          # unit_vector, dot3, section_faces
++include("../validation/glorys.jl")   # read_glorys
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Operators: Azᶜᶜᶜ, Axᶠᶜᶜ, Ayᶜᶠᶜ, Δyᶠᶜᶜ, Δxᶜᶠᶜ, Δzᶠᶜᶜ, Δzᶜᶠᶜ
++using Oceananigans.Grids: inactive_node
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
++using CairoMakie, Printf
++
++# Sections (lon, lat waypoints; ends meant to be on land)
++const bg_sections = [("bering_strait",    [-170.0, -167.8], [66.15, 65.60]),   # Chukotka (Cape Dezhnev) to Alaska (Cape Prince of Wales)
++                     ("anadyr_strait",    [-172.5, -170.8], [64.60, 63.45]),   # Chukotka (Cape Chaplino) to St Lawrence Island
++                     ("shpanberg_strait", [-169.5, -163.5], [63.30, 63.00])]   # St Lawrence Island to Alaska (Yukon delta)
++
++# Boxes: those of bering_head.jl, and the strait between them
++const bg_boxes = [("bering_north",  (-172.0, -167.5), (63.8, 65.4)),
++                  ("strait",        (-171.0, -166.5), (65.4, 66.8)),
++                  ("chukchi_south", (-170.5, -165.5), (66.8, 68.3))]
++
++const bg_map = (longitude = (-176.0, -160.0), latitude = (62.0, 69.5))
++const bg_radius = 6371.0e3
++
++#####
++##### Sampling the sea floor along a section
++#####
++
++# Points every `step` km along the great circles through the waypoints, and their distances from the first (km)
++function bg_path(lons, lats; step = 1.0)
++    points, distances, total = Tuple{Float64, Float64}[], Float64[], 0.0
++    for s in 1:length(lons)-1
++        a, b = unit_vector(lons[s], lats[s]), unit_vector(lons[s+1], lats[s+1])
++        Ω = acos(clamp(dot3(a, b), -1, 1))
++        L = bg_radius / 1e3 * Ω
++        n = max(1, ceil(Int, L / step))
++        for m in (s == 1 ? 0 : 1):n
++            t = m / n
++            p = (sin((1 - t) * Ω) .* a .+ sin(t * Ω) .* b) ./ sin(Ω)
++            push!(points, (atand(p[2], p[1]), asind(clamp(p[3], -1, 1))))
++            push!(distances, total + t * L)
++        end
++        total += L
++    end
++    return points, distances
++end
++
++# From depths h (m) every km: wet width (km), area ∫ h dy (km²), ∫ h^(3/2) dy (m^(3/2) km), mean depth over the wet
++# width (m), deepest (m). Trapezoids; an interval counts as wet where both ends are.
++function bg_profile_measures(h, distances)
++    width, area, conductance = 0.0, 0.0, 0.0
++    for m in 1:length(h)-1
++        Δd = distances[m+1] - distances[m]
++        (h[m] > 0 && h[m+1] > 0) && (width += Δd)
++        area        += (h[m] + h[m+1]) / 2 * Δd / 1000
++        conductance += (h[m]^1.5 + h[m+1]^1.5) / 2 * Δd
++    end
++    return (; width, area, conductance, mean = width > 0 ? 1000 * area / width : 0.0, deepest = maximum(h))
++end
++
++# Nearest model cell centre to each point (among cells near the section)
++function bg_model_depths(points, λ, φ, H)
++    λs, φs = first.(points), last.(points)
++    near = [I for I in CartesianIndices(λ)
++            if minimum(φs) - 1 ≤ φ[I] ≤ maximum(φs) + 1 && minimum(λs) - 3 ≤ λ[I] ≤ maximum(λs) + 3]
++    x = [unit_vector(λ[I], φ[I]) for I in near]
++    return [H[near[argmax([dot3(xᵢ, unit_vector(p...)) for xᵢ in x])]] for p in points]
++end
++
++# Nearest GLORYS point to each point (its grid is regular in longitude and latitude); land = 0
++function bg_glorys_depths(points, glorys)
++    depth(p) = (d = glorys.data[argmin(abs.(glorys.lon .- p[1])), argmin(abs.(glorys.lat .- p[2]))]; isfinite(d) ? max(d, 0.0) : 0.0)
++    return depth.(points)
++end
++
++# The model's faces crossed by the section: wet width (km), wet area (km²), ∫ h^(3/2) dy over the faces with h each
++# face's wet depth, mean and deepest face depth (m), number of wet faces; all scaled by `section_length` (km)
++# over the staircase's length (all faces crossed, wet or not)
++function bg_face_measures(grid, sᵘ, sᵛ, section_length)
++    Nz = size(grid, 3)
++    width, area, conductance, deepest, count, staircase = 0.0, 0.0, 0.0, 0.0, 0, 0.0
++    faces = vcat([(i, j, :u) for I in findall(!=(0), sᵘ) for (i, j) in (Tuple(I),)],
++                 [(i, j, :v) for I in findall(!=(0), sᵛ) for (i, j) in (Tuple(I),)])
++    for (i, j, kind) in faces
++        loc = kind == :u ? (Face(), Center(), Center()) : (Center(), Face(), Center())
++        Δ = kind == :u ? Δyᶠᶜᶜ(i, j, 1, grid) : Δxᶜᶠᶜ(i, j, 1, grid)
++        staircase += Δ / 1e3
++        wet = [k for k in 1:Nz if !inactive_node(i, j, k, grid, loc...)]
++        isempty(wet) && continue
++        h = sum(kind == :u ? Δzᶠᶜᶜ(i, j, k, grid) : Δzᶜᶠᶜ(i, j, k, grid) for k in wet)
++        width += Δ / 1e3
++        area += Δ * h / 1e6
++        conductance += h^1.5 * Δ / 1e3
++        deepest = max(deepest, h)
++        count += 1
++    end
++    f = section_length / staircase
++    return (; width = f * width, area = f * area, conductance = f * conductance,
++              mean = width > 0 ? 1000 * area / width : 0.0, deepest, count, factor = f)
++end
++
++#####
++##### The model's grid
++#####
++
++bg_grid = on_architecture(CPU(), FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid)
++bg_Nx, bg_Ny = size(bg_grid, 1), size(bg_grid, 2)
++bg_underlying = bg_grid.underlying_grid
++# Cell centres by λnode/φnode, not λnodes/φnodes: on an OrthogonalSphericalShellGrid the coordinate arrays carry
++# two more halo points than the grid's halo, so λnodes(grid, Center(), Center(), Center()) returns cell (i-2, j-2)'s
++# coordinates at (i, j) (Oceananigans, found 8 Dec 2026 with bathymetry_gridding.jl). λnode(i, j, k, ...) indexes
++# the arrays correctly, as the model, the regridding and transports.jl's section_faces do.
++bg_λ = [λnode(i, j, 1, bg_underlying, Center(), Center(), Center()) for i in 1:size(bg_underlying, 1), j in 1:size(bg_underlying, 2)]
++bg_φ = [φnode(i, j, 1, bg_underlying, Center(), Center(), Center()) for i in 1:size(bg_underlying, 1), j in 1:size(bg_underlying, 2)]
++if ndims(bg_λ) == 1   # a latitude-longitude grid
++    bg_λ, bg_φ = [bg_λ[i] for i in 1:bg_Nx, j in 1:bg_Ny], [bg_φ[j] for i in 1:bg_Nx, j in 1:bg_Ny]
++end
++bg_λ = mod.(bg_λ .+ 180, 360) .- 180
++bg_H = max.(-Array(bg_grid.immersed_boundary.bottom_height[1:bg_Nx, 1:bg_Ny, 1]), 0.0)
++bg_Δ = sqrt(sum(Azᶜᶜᶜ(I[1], I[2], 1, bg_underlying) for I in CartesianIndices(bg_H) if
++                bg_map.longitude[1] ≤ bg_λ[I] ≤ bg_map.longitude[2] && bg_map.latitude[1] ≤ bg_φ[I] ≤ bg_map.latitude[2]) /
++           count(I -> bg_map.longitude[1] ≤ bg_λ[I] ≤ bg_map.longitude[2] && bg_map.latitude[1] ≤ bg_φ[I] ≤ bg_map.latitude[2],
++                 CartesianIndices(bg_H))) / 1e3
++@info @sprintf("Model grid: %d × %d × %d, cells ~%.1f km across near Bering Strait", bg_Nx, bg_Ny, size(bg_grid, 3), bg_Δ)
++
++#####
++##### GLORYS's depth over the map region
++#####
++
++bg_glorys = read_glorys(:depth, GLORYSStatic(), BoundingBox(; bg_map...))
++bg_glorys_H = ndims(bg_glorys.data) == 3 ? bg_glorys.data[:, :, 1] : bg_glorys.data
++bg_glorys = (; lon = bg_glorys.lon, lat = bg_glorys.lat, data = bg_glorys_H)
++@info @sprintf("GLORYS: %d × %d points (%.3f° × %.3f°)", length(bg_glorys.lon), length(bg_glorys.lat),
++               bg_glorys.lon[2] - bg_glorys.lon[1], bg_glorys.lat[2] - bg_glorys.lat[1])
++
++#####
++##### Sections
++#####
++
++bg_results = map(bg_sections) do (section, lons, lats)
++    points, distances = bg_path(lons, lats)
++    model_depths  = bg_model_depths(points, bg_λ, bg_φ, bg_H)
++    glorys_depths = bg_glorys_depths(points, bg_glorys)
++    for (source, h) in (("model", model_depths), ("GLORYS", glorys_depths))
++        (first(h) > 0 || last(h) > 0) &&
++            @warn "Section $section: an end is in the water on the $source grid (depths $(first(h)), $(last(h)) m); move it onto land"
++    end
++    sᵘ, sᵛ = section_faces(bg_grid, lons, lats)
++    (; section, lons, lats, distances, model_depths, glorys_depths,
++       sampled = bg_profile_measures(model_depths, distances),
++       faces   = bg_face_measures(bg_grid, sᵘ, sᵛ, last(distances)),
++       glorys  = bg_profile_measures(glorys_depths, distances))
++end
++
++#####
++##### Boxes: wet area, mean depth, volume
++#####
++
++function bg_box_measures(lon, lat)
++    model = [I for I in CartesianIndices(bg_H) if bg_H[I] > 0 && lon[1] ≤ bg_λ[I] ≤ lon[2] && lat[1] ≤ bg_φ[I] ≤ lat[2]]
++    A = [Azᶜᶜᶜ(I[1], I[2], 1, bg_underlying) for I in model]
++    model_area, model_volume = sum(A), sum(A .* bg_H[model])
++    Δλ, Δφ = deg2rad(bg_glorys.lon[2] - bg_glorys.lon[1]), deg2rad(bg_glorys.lat[2] - bg_glorys.lat[1])
++    glorys_area, glorys_volume = 0.0, 0.0
++    for (i, λ) in enumerate(bg_glorys.lon), (j, φ) in enumerate(bg_glorys.lat)
++        h = bg_glorys.data[i, j]
++        (lon[1] ≤ λ ≤ lon[2] && lat[1] ≤ φ ≤ lat[2] && isfinite(h) && h > 0) || continue
++        a = bg_radius^2 * Δλ * Δφ * cosd(φ)
++        glorys_area += a
++        glorys_volume += a * h
++    end
++    return (model = (area = model_area / 1e9, mean = model_volume / model_area, volume = model_volume / 1e9, cells = length(model)),
++            glorys = (area = glorys_area / 1e9, mean = glorys_volume / glorys_area, volume = glorys_volume / 1e9))
++end
++bg_box_results = [(name, bg_box_measures(lon, lat)) for (name, lon, lat) in bg_boxes]
++
++#####
++##### Report
++#####
++
++bg_ratio(a, b) = b > 0 ? @sprintf("%.2f", a / b) : "–"
++bg_report = IOBuffer()
++println(bg_report, "# The sea floor in and around Bering Strait: $experiment against GLORYS\n")
++println(bg_report, @sprintf("Model grid cells ~%.1f km across here; GLORYS 1/12° (%.1f km × %.1f km at 65°N). ", bg_Δ,
++                            111.2 * cosd(65) * (bg_glorys.lon[2] - bg_glorys.lon[1]), 111.2 * (bg_glorys.lat[2] - bg_glorys.lat[1])),
++        "Model *sampled*: nearest cell centre every km; *faces*: the u and v faces the section crosses, with their wet ",
++        "depths (what the model's transport passes through); GLORYS: deptho, nearest point every km.\n")
++println(bg_report, "## Sections\n")
++println(bg_report, "| Section | | wet width (km) | area ∫h dy (km²) | ∫h^(3/2) dy (m^(3/2) km) | mean depth (m) | deepest (m) |")
++println(bg_report, "|---|---|---|---|---|---|---|")
++for r in bg_results
++    for (label, m) in (("model sampled", r.sampled), ("model faces ($(r.faces.count), ×$(@sprintf("%.2f", r.faces.factor)))", r.faces), ("GLORYS", r.glorys))
++        println(bg_report, @sprintf("| %s | %s | %.0f | %.2f | %.0f | %.1f | %.0f |", r.section, label, m.width, m.area,
++                                    m.conductance, m.mean, m.deepest))
++    end
++    println(bg_report, "| | faces / GLORYS | ", bg_ratio(r.faces.width, r.glorys.width), " | ", bg_ratio(r.faces.area, r.glorys.area),
++            " | ", bg_ratio(r.faces.conductance, r.glorys.conductance), " | ", bg_ratio(r.faces.mean, r.glorys.mean), " | ",
++            bg_ratio(r.faces.deepest, r.glorys.deepest), " |")
++end
++println(bg_report, "\nAt the same head and Cd, quadratic bottom drag gives transports in the ratio of ∫h^(3/2) dy ",
++        "(faces / GLORYS). The Anadyr and Shpanberg straits feed Bering Strait from the south (around St Lawrence Island).\n")
++println(bg_report, "## Boxes\n")
++println(bg_report, "| Box | wet area model / GLORYS (10³ km²) | mean depth (m) | volume (km³) | volume model / GLORYS |")
++println(bg_report, "|---|---|---|---|---|")
++for ((name, lon, lat), (_, b)) in zip(bg_boxes, bg_box_results)
++    println(bg_report, @sprintf("| %s (%.1f° to %.1f°E, %.1f–%.1f°N) | %.1f / %.1f | %.1f / %.1f | %.0f / %.0f | %s |", name,
++                                lon[1], lon[2], lat[1], lat[2], b.model.area / 1e3, b.glorys.area / 1e3, b.model.mean,
++                                b.glorys.mean, b.model.volume, b.glorys.volume, bg_ratio(b.model.volume, b.glorys.volume)))
++end
++bg_report_file = joinpath(output_dir, "bering_geometry.md")
++write(bg_report_file, take!(bg_report))
++print(read(bg_report_file, String))
++
++#####
++##### Figure: depth maps on one colour scale, and the depth along each section
++#####
++
++bg_colorrange = (0, 80)
++bg_figure = Figure(size = (1500, 1000))
++Label(bg_figure[0, 1:3], "$experiment: depth around Bering Strait, model and GLORYS (same colour scale)"; fontsize = 18)
++
++bg_rows = findall(j -> any(i -> bg_map.latitude[1] - 1 ≤ bg_φ[i, j] ≤ bg_map.latitude[2] + 1 &&
++                               bg_map.longitude[1] - 2 ≤ bg_λ[i, j] ≤ bg_map.longitude[2] + 2, 1:bg_Nx), 1:bg_Ny)
++bg_cols = findall(i -> any(j -> bg_map.latitude[1] - 1 ≤ bg_φ[i, j] ≤ bg_map.latitude[2] + 1 &&
++                               bg_map.longitude[1] - 2 ≤ bg_λ[i, j] ≤ bg_map.longitude[2] + 2, bg_rows), 1:bg_Nx)
++bg_is, bg_js = minimum(bg_cols):maximum(bg_cols), minimum(bg_rows):maximum(bg_rows)
++bg_mλ = [λ > 0 ? λ - 360 : λ for λ in bg_λ[bg_is, bg_js]]   # no jump at the date line
++bg_mH = [h > 0 ? h : NaN for h in bg_H[bg_is, bg_js]]
++
++bg_axes = [Axis(bg_figure[1, c]; title, xlabel = "longitude", ylabel = "latitude", aspect = 1 / cosd(65),
++                limits = (bg_map.longitude, bg_map.latitude)) for (c, title) in enumerate(("model", "GLORYS"))]
++surface!(bg_axes[1], bg_mλ, bg_φ[bg_is, bg_js], zeros(size(bg_mH)); color = bg_mH, colormap = :deep, colorrange = bg_colorrange,
++         shading = NoShading, nan_color = :tan)
++heatmap!(bg_axes[2], bg_glorys.lon, bg_glorys.lat, bg_glorys.data; colormap = :deep, colorrange = bg_colorrange, nan_color = :tan)
++Colorbar(bg_figure[1, 3]; colormap = :deep, limits = bg_colorrange, label = "depth (m)", highclip = :black)
++for ax in bg_axes
++    for r in bg_results
++        lines!(ax, r.lons, r.lats; color = :red, linewidth = 2)
++    end
++    for (name, lon, lat) in bg_boxes
++        lines!(ax, [lon[1], lon[2], lon[2], lon[1], lon[1]], [lat[1], lat[1], lat[2], lat[2], lat[1]]; color = :orange, linestyle = :dash)
++    end
++end
++
++bg_profiles = bg_figure[2, 1:3] = GridLayout()
++for (c, r) in enumerate(bg_results)
++    ax = Axis(bg_profiles[1, c]; title = r.section, xlabel = "distance along the section (km)", ylabel = "depth (m)", yreversed = true)
++    lines!(ax, r.distances, r.model_depths; color = :firebrick, label = "model (nearest cell)")
++    lines!(ax, r.distances, r.glorys_depths; color = :black, linestyle = :dash, label = "GLORYS")
++    c == 1 && axislegend(ax; position = :cb)
++end
++bg_figure_file = joinpath(figure_dir, "bering_geometry.png")
++save(bg_figure_file, bg_figure)
++@info "Wrote $bg_report_file and $bg_figure_file"
+diff --git a/analysis/bering_head.jl b/analysis/bering_head.jl
+new file mode 100644
+index 0000000..c6606c6
+--- /dev/null
++++ b/analysis/bering_head.jl
+@@ -0,0 +1,149 @@
++# The sea-level difference across Bering Strait (northern Bering Sea minus southern Chukchi Sea), model against GLORYS:
++# the head that drives the Bering inflow. With the transports (tsubouchi_comparison.md), it tells friction from forcing:
++# a weaker inflow with a larger head than GLORYS's means too much resistance in or around the strait (bottom drag,
++# narrow passage); a weaker inflow with a smaller head means too little forcing (the Pacific open boundary, the Bering
++# Sea's own circulation).
++#
++#   julia --project=. analysis/bering_head.jl config.toml [--from yyyy-mm-dd] [--to yyyy-mm-dd] [--output-dir run folder]
++#
++# Default period: the whole run. Each day: the area-weighted mean sea level over the wet cells of two boxes, the
++# model's daily average η and GLORYS's daily zos, and their difference (Bering − Chukchi, cm). Offsets that are the same
++# at both ends (the reference level, a domain-wide change) cancel in the difference. With air pressure on and no
++# inverse barometer, the model's η holds the ocean's response to pressure that GLORYS's zos does not (run with the
++# inverse barometer or without pressure for a like-for-like head).
++#
++# Writes bering_head_<from>_<to>.md (by month and over the period: mean head model / GLORYS, daily correlation) and
++# .jld2 to `output_dir`, and bering_head_<from>_<to>.png to `figure_dir`. Stops if GLORYS's free-surface files are
++# missing (analysis/download_glorys.jl --variables free_surface).
++
++include("../config.jl")
++include("../validation_config.jl")   # command_line_option, data_dir
++include("../domain.jl")              # φ_south
++include("../validation/glorys.jl")   # read_glorys, glorys_domain_region
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Operators: Azᶜᶜᶜ
++using CairoMakie, Dates, JLD2, Printf, Statistics
++
++# Boxes on the two sides of the strait (shallow shelf, ~40–60 m): northern Bering Sea (Chirikov Basin, north of St
++# Lawrence Island) and southern Chukchi Sea
++const bh_boxes = (bering  = (longitude = (-172.0, -167.5), latitude = (63.8, 65.4)),
++                  chukchi = (longitude = (-170.5, -165.5), latitude = (66.8, 68.3)))
++bh_inside(box, λ, φ) = box.longitude[1] ≤ λ ≤ box.longitude[2] && box.latitude[1] ≤ φ ≤ box.latitude[2]
++
++bh_start = DateTime(config["time"]["start_date"])
++bh_saved = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk())
++bh_grid  = bh_saved.grid
++bh_window = Millisecond(round(Int, config["output"]["average_hours"] * 3600_000))
++bh_date(t) = Date(bh_start + Millisecond(round(Int, 1000 * t)) - bh_window)
++bh_all = [(n, bh_date(bh_saved.times[n])) for n in findall(>(0), bh_saved.times)]
++bh_from = Date(command_line_option("from", string(first(bh_all)[2])))
++bh_to   = Date(command_line_option("to", string(last(bh_all)[2])))
++bh_days = filter(d -> bh_from ≤ d[2] ≤ bh_to, bh_all)
++isempty(bh_days) && error("No daily average of $experiment between $bh_from and $bh_to")
++bh_from, bh_to = first(bh_days)[2], last(bh_days)[2]
++
++bh_glorys_file(day) = metadata_path(Metadatum(:free_surface; dataset = GLORYSDaily(), date = DateTime(day),
++                                              region = glorys_domain_region(), dir = glorys_dir))
++bh_missing = [day for (_, day) in bh_days if !isfile(bh_glorys_file(day))]
++isempty(bh_missing) || error("$(length(bh_missing)) GLORYS free-surface files missing for $bh_from to $bh_to (first: " *
++                             "$(first(bh_missing))): run analysis/download_glorys.jl --from $bh_from --to $bh_to " *
++                             "--variables free_surface first")
++
++# The model's cells in each box: wet, with their areas
++bh_Nx, bh_Ny, _ = size(bh_grid)
++bh_underlying = bh_grid.underlying_grid
++# Cell centres by λnode/φnode, not λnodes/φnodes: on an OrthogonalSphericalShellGrid the coordinate arrays carry
++# two more halo points than the grid's halo, so λnodes(grid, Center(), Center(), Center()) returns cell (i-2, j-2)'s
++# coordinates at (i, j) (Oceananigans, found 8 Dec 2026 with bathymetry_gridding.jl). λnode(i, j, k, ...) indexes
++# the arrays correctly, as the model, the regridding and transports.jl's section_faces do.
++bh_λ = [λnode(i, j, 1, bh_underlying, Center(), Center(), Center()) for i in 1:size(bh_underlying, 1), j in 1:size(bh_underlying, 2)]
++bh_φ = [φnode(i, j, 1, bh_underlying, Center(), Center(), Center()) for i in 1:size(bh_underlying, 1), j in 1:size(bh_underlying, 2)]
++if ndims(bh_λ) == 1
++    bh_λ, bh_φ = [bh_λ[i] for i in 1:bh_Nx, j in 1:bh_Ny], [bh_φ[j] for i in 1:bh_Nx, j in 1:bh_Ny]
++end
++bh_λ = mod.(bh_λ .+ 180, 360) .- 180
++bh_H = max.(-Array(bh_grid.immersed_boundary.bottom_height[1:bh_Nx, 1:bh_Ny, 1]), 0.0)
++bh_model_cells = map(bh_boxes) do box
++    cells = [I for I in CartesianIndices(bh_H) if bh_H[I] > 0 && bh_inside(box, bh_λ[I], bh_φ[I])]
++    isempty(cells) && error("No wet model cell in the box $box")
++    (; cells, area = [Azᶜᶜᶜ(I[1], I[2], 1, bh_underlying) for I in cells])
++end
++@info "Model cells: Bering Sea box $(length(bh_model_cells.bering.cells)), Chukchi Sea box $(length(bh_model_cells.chukchi.cells))"
++
++bh_mean(η, c) = sum(η[I] * a for (I, a) in zip(c.cells, c.area)) / sum(c.area)
++
++# GLORYS: one small region around the strait, read from the domain-wide files
++bh_region = BoundingBox(longitude = (-175, -163), latitude = (63, 69))
++
++bh_model  = (bering = Float64[], chukchi = Float64[])
++bh_glorys = (bering = Float64[], chukchi = Float64[])
++bh_glorys_cells = nothing
++for (d, (n, date)) in enumerate(bh_days)
++    η = Array(interior(bh_saved[n]))[:, :, 1]
++    push!(bh_model.bering, bh_mean(η, bh_model_cells.bering)); push!(bh_model.chukchi, bh_mean(η, bh_model_cells.chukchi))
++
++    g = read_glorys(:free_surface, GLORYSDaily(), bh_region; date = DateTime(date))
++    zos = ndims(g.data) == 3 ? g.data[:, :, 1] : g.data
++    if isnothing(bh_glorys_cells)
++        global bh_glorys_cells = map(bh_boxes) do box
++            cells = [CartesianIndex(i, j) for i in eachindex(g.lon), j in eachindex(g.lat)
++                     if bh_inside(box, g.lon[i], g.lat[j]) && isfinite(zos[i, j])]
++            isempty(cells) && error("No GLORYS ocean point in the box $box")
++            (; cells, area = [cosd(g.lat[I[2]]) for I in cells])
++        end
++    end
++    push!(bh_glorys.bering, bh_mean(zos, bh_glorys_cells.bering)); push!(bh_glorys.chukchi, bh_mean(zos, bh_glorys_cells.chukchi))
++    d % 30 == 0 && @info @sprintf("Read %d / %d days (%s)", d, length(bh_days), date)
++end
++
++bh_dates = last.(bh_days)
++bh_head_model  = 100 .* (bh_model.bering .- bh_model.chukchi)     # cm
++bh_head_glorys = 100 .* (bh_glorys.bering .- bh_glorys.chukchi)
++
++bh_name = "bering_head_$(bh_from)_$(bh_to)"
++bh_report = IOBuffer()
++println(bh_report, "# Sea-level difference across Bering Strait: $experiment against GLORYS\n")
++println(bh_report, "Northern Bering Sea ($(bh_boxes.bering.longitude[1])° to $(bh_boxes.bering.longitude[2])°E, ",
++        "$(bh_boxes.bering.latitude[1])–$(bh_boxes.bering.latitude[2])°N) minus southern Chukchi Sea ",
++        "($(bh_boxes.chukchi.longitude[1])° to $(bh_boxes.chukchi.longitude[2])°E, ",
++        "$(bh_boxes.chukchi.latitude[1])–$(bh_boxes.chukchi.latitude[2])°N), area-weighted means over wet cells, cm. ",
++        "Model: daily averages of η; GLORYS: daily zos. $(length(bh_days)) days from $bh_from to $bh_to. ",
++        "Daily correlation of the two heads: $(@sprintf("%.2f", cor(bh_head_model, bh_head_glorys))).\n")
++println(bh_report, "| Month | days | head model (cm) | head GLORYS (cm) | model − GLORYS |")
++println(bh_report, "|---|---|---|---|---|")
++for month in unique(firstdayofmonth.(bh_dates))
++    in_month = firstdayofmonth.(bh_dates) .== month
++    m, g = mean(bh_head_model[in_month]), mean(bh_head_glorys[in_month])
++    println(bh_report, @sprintf("| %s | %d | %.1f | %.1f | %+.1f |", Dates.format(month, "yyyy-mm"), count(in_month), m, g, m - g))
++end
++println(bh_report, @sprintf("| all | %d | %.1f | %.1f | %+.1f |", length(bh_days), mean(bh_head_model), mean(bh_head_glorys),
++                            mean(bh_head_model) - mean(bh_head_glorys)))
++bh_report_file = joinpath(output_dir, "$bh_name.md")
++write(bh_report_file, take!(bh_report))
++print(read(bh_report_file, String))
++
++jldopen(joinpath(output_dir, "$bh_name.jld2"), "w") do file
++    file["experiment"] = experiment
++    file["dates"] = string.(bh_dates)
++    file["boxes"] = Dict(string(k) => (longitude = collect(v.longitude), latitude = collect(v.latitude)) for (k, v) in pairs(bh_boxes))
++    file["model/bering"], file["model/chukchi"] = bh_model.bering, bh_model.chukchi
++    file["glorys/bering"], file["glorys/chukchi"] = bh_glorys.bering, bh_glorys.chukchi
++end
++
++# Daily heads: model solid with circles, GLORYS dashed with squares (colour and line style both differ)
++bh_figure = Figure(size = (1200, 450))
++bh_ax = Axis(bh_figure[1, 1]; title = "$experiment: sea level, northern Bering Sea minus southern Chukchi Sea",
++             ylabel = "head (cm)", xlabel = "date")
++bh_x = Dates.value.(bh_dates .- first(bh_dates))
++bh_every = max(1, length(bh_x) ÷ 40)
++scatterlines!(bh_ax, bh_x, bh_head_model; color = :firebrick, marker = :circle, markersize = 4, label = "model")
++lines!(bh_ax, bh_x, bh_head_glorys; color = :black, linestyle = :dash, label = "GLORYS")
++scatter!(bh_ax, bh_x[1:bh_every:end], bh_head_glorys[1:bh_every:end]; color = :black, marker = :rect, markersize = 6)
++bh_ax.xticks = (bh_x[1:max(1, length(bh_x) ÷ 8):end], string.(bh_dates[1:max(1, length(bh_x) ÷ 8):end]))
++axislegend(bh_ax; position = :lt)
++bh_figure_file = joinpath(figure_dir, "$bh_name.png")
++save(bh_figure_file, bh_figure)
++@info "Wrote $bh_report_file, $(joinpath(output_dir, "$bh_name.jld2")) and $bh_figure_file"
+diff --git a/analysis/fram_section.jl b/analysis/fram_section.jl
+new file mode 100644
+index 0000000..1ca84d4
+--- /dev/null
++++ b/analysis/fram_section.jl
+@@ -0,0 +1,269 @@
++# Fram Strait along the transport section (sections.toml fram_strait, 78°50′N, Svalbard to Greenland): temperature,
++# salinity and the velocity across the section, model against GLORYS, and where the freshwater transport differs.
++#
++#   julia --project=. analysis/fram_section.jl config.toml [--from yyyy-mm-dd] [--to yyyy-mm-dd] [--every 2]
++#                     [--depth 800] [--output-dir run folder] [--day0]
++#
++# --day0: the model's initial state (the output's snapshot at t = 0, before any time step) against GLORYS's daily
++# mean of the start date, which the initial state is built from. Any difference there is in the initialization
++# (interpolation of GLORYS onto the model grid and levels, inpainting near coasts), not the model's dynamics.
++# Files fram_section_day0_<start date>.md / .png.
++#
++# Both on their own grids, through the faces that the transports use (transports.jl section_faces; GLORYS on its 1/12°
++# grid with validation/glorys.jl, as its gateway transports): on each open face, the velocity across the section
++# (positive into the Arctic, for the fluxes), T and S interpolated to the face as in section_transports, the face area,
++# and for the figure the northward velocity (frs_north: both grid components turned to east and north; the velocity
++# through the faces alternates along the staircase where the grid is turned against the section).
++# Means over the days from --from to --to (every --every days); GLORYS on those of the same days that have its gateway
++# transports (analysis/validation_diagnostics.jl GLORYS --run).
++#
++# Freshwater relative to the config's reference salinity Sᵣ ([transports], else 34.8), as the transports: the flux
++# v A (1 − S/Sᵣ). The table splits the section west and east of 0°E (East Greenland Current and shelf; West Spitsbergen
++# Current and recirculation) and into 0–100 m, 100–500 m and below 500 m: volume V, freshwater F, and their ratio
++# f = F/V (the transport-weighted freshwater fraction). The model − GLORYS difference in F of each part is split as
++#   ΔF = ΔV f_G  (more or less water)  +  V_G Δf  (fresher or saltier water)  +  ΔV Δf.
++#
++# Writes fram_section_<from>_<to>.md to `output_dir` and fram_section_<from>_<to>.png to `figure_dir`. CPU only.
++
++include("../config.jl")
++include("../validation_config.jl")   # command_line_option
++include("../transports.jl")          # section_waypoints, section_faces, open_face, reference_values
++include("../validation/glorys.jl")   # glorys_section_grid, glorys_section_fields, glorys_transport_dir
++
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Models.HydrostaticFreeSurfaceModels: update_zstar_scaling!
++using Oceananigans.BoundaryConditions: fill_halo_regions!
++using Oceananigans.Operators: Axᶠᶜᶜ, Ayᶜᶠᶜ, Δzᶠᶜᶜ, Δzᶜᶠᶜ, ℑxᶠᵃᵃ, ℑyᵃᶠᵃ
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
++using CairoMakie, Dates, Printf
++
++const frs_section = "fram_strait"
++const frs_lons = Float64.(section_waypoints()[frs_section]["lon"])
++const frs_lats = Float64.(section_waypoints()[frs_section]["lat"])
++const frs_layers = [("0–100 m", 0.0, 100.0), ("100–500 m", 100.0, 500.0), ("below 500 m", 500.0, Inf)]
++const frs_bands  = [("west of 0°E", -Inf, 0.0), ("east of 0°E", 0.0, Inf)]
++
++frs_every = parse(Int, command_line_option("every", "2"))
++frs_depth = parse(Float64, command_line_option("depth", "800"))
++frs_from  = Date(command_line_option("from", string(Date(config["time"]["start_date"]))))
++frs_to    = Date(command_line_option("to", string(Date(DateTime(config["time"]["end_date"]) - Millisecond(1)))))
++frs_Sᵣ    = reference_values(config).reference_salinity
++frs_day0  = "--day0" in Base.ARGS
++frs_day0 && (frs_from = frs_to = Date(config["time"]["start_date"]))
++
++#####
++##### The section's faces, ordered from Svalbard to Greenland, and what goes through each
++#####
++
++# Open faces of the section: (i, j, :u or :v, sign), ordered along the section by longitude (east to west, as the
++# waypoints; Fram's section is along one latitude)
++function frs_faces(grid)
++    sᵘ, sᵛ = section_faces(on_architecture(CPU(), grid), frs_lons, frs_lats)
++    faces = vcat([(Tuple(I)..., :u, Int(sᵘ[I])) for I in findall(!=(0), sᵘ)],
++                 [(Tuple(I)..., :v, Int(sᵛ[I])) for I in findall(!=(0), sᵛ)])
++    longitude(f) = mod(λnode(f[1], f[2], 1, grid, (f[3] == :u ? (Face(), Center(), Center()) :
++                                                               (Center(), Face(), Center()))...) + 180, 360) - 180
++    faces = sort(faces; by = f -> -longitude(f))
++    return faces, [longitude(f) for f in faces]
++end
++
++# Running sums over the days, per face and level: velocity through the face (for the fluxes), northward velocity (for
++# the figure), T, S, depth of the cell centre, and the volume and freshwater fluxes
++function frs_sums(nfaces, Nz)
++    z() = zeros(nfaces, Nz)
++    return (; v = z(), north = z(), T = z(), S = z(), depth = z(), V = z(), F = z(), n = z(), width = zeros(nfaces))
++end
++
++# Angle θ of the grid's x direction, anticlockwise from east, at a face: from the line between the two cell centres the
++# face separates (x direction for a u face, y direction, θ + 90°, for a v face). Zero on a latitude–longitude grid.
++function frs_angle(grid, i, j, kind)
++    c = (Center(), Center(), Center())
++    i₁, j₁ = kind == :u ? (i - 1, j) : (i, j - 1)
++    λ₁, φ₁ = λnode(i₁, j₁, 1, grid, c...), φnode(i₁, j₁, 1, grid, c...)
++    λ₂, φ₂ = λnode(i, j, 1, grid, c...), φnode(i, j, 1, grid, c...)
++    dλ = mod(λ₂ - λ₁ + 180, 360) - 180
++    direction = atan(φ₂ - φ₁, dλ * cosd((φ₁ + φ₂) / 2))
++    return kind == :u ? direction : direction - π / 2
++end
++
++# Northward velocity at face (i, j, k): the velocity through the face and the other component averaged from the four
++# nearest faces of the other kind, turned from the grid's directions to east and north. This, not the velocity through
++# the face, is the flow across Fram's section (along a latitude): on a grid turned against the section, the section is a
++# staircase of u and v faces, and the velocity through them alternates between the two grid components.
++@inline function frs_north(i, j, k, kind, θ, u, v)
++    uᵍ = kind == :u ? u[i, j, k] : (u[i, j - 1, k] + u[i + 1, j - 1, k] + u[i, j, k] + u[i + 1, j, k]) / 4
++    vᵍ = kind == :v ? v[i, j, k] : (v[i - 1, j, k] + v[i, j, k] + v[i - 1, j + 1, k] + v[i, j + 1, k]) / 4
++    return uᵍ * sin(θ) + vᵍ * cos(θ)
++end
++
++function frs_accumulate!(sums, grid, faces, u, v, T, S)
++    Nz = size(grid, 3)
++    for (m, (i, j, kind, s)) in enumerate(faces)
++        loc = kind == :u ? (Face(), Center(), Center()) : (Center(), Face(), Center())
++        θ = frs_angle(grid, i, j, kind)
++        depth = 0.0
++        for k in Nz:-1:1   # from the surface down, for the depth of each cell centre
++            open_face(i, j, k, grid, loc...) || continue
++            Δz = kind == :u ? Δzᶠᶜᶜ(i, j, k, grid) : Δzᶜᶠᶜ(i, j, k, grid)
++            A  = kind == :u ? Axᶠᶜᶜ(i, j, k, grid) : Ayᶜᶠᶜ(i, j, k, grid)
++            vn = s * (kind == :u ? u[i, j, k] : v[i, j, k])
++            Tf = kind == :u ? ℑxᶠᵃᵃ(i, j, k, grid, T) : ℑyᵃᶠᵃ(i, j, k, grid, T)
++            Sf = kind == :u ? ℑxᶠᵃᵃ(i, j, k, grid, S) : ℑyᵃᶠᵃ(i, j, k, grid, S)
++            sums.v[m, k] += vn; sums.T[m, k] += Tf; sums.S[m, k] += Sf
++            sums.north[m, k] += frs_north(i, j, k, kind, θ, u, v)
++            sums.depth[m, k] += depth + Δz / 2
++            sums.V[m, k] += vn * A
++            sums.F[m, k] += vn * A * (1 - Sf / frs_Sᵣ)
++            sums.n[m, k] += 1
++            depth += Δz
++        end
++        sums.width[m] = frs_width(grid, i, j, kind)
++    end
++    return sums
++end
++
++# A face's width (m): its area at the top level over that level's thickness
++frs_width(grid, i, j, kind) = kind == :u ? Axᶠᶜᶜ(i, j, size(grid, 3), grid) / Δzᶠᶜᶜ(i, j, size(grid, 3), grid) :
++                                         Ayᶜᶠᶜ(i, j, size(grid, 3), grid) / Δzᶜᶠᶜ(i, j, size(grid, 3), grid)
++
++# Means over the days: NaN where a cell was never open; fluxes summed per day and averaged (Sv)
++function frs_means(sums, ndays)
++    mean(a) = [sums.n[m, k] > 0 ? a[m, k] / sums.n[m, k] : NaN for m in axes(a, 1), k in axes(a, 2)]
++    return (; v = mean(sums.v), north = mean(sums.north), T = mean(sums.T), S = mean(sums.S), depth = mean(sums.depth),
++              V = sums.V ./ ndays .* 1e-6, F = sums.F ./ ndays .* 1e-6, width = sums.width)
++end
++
++#####
++##### Model
++#####
++
++frs_saved = Dict(name => FieldTimeSeries(ocean_output_file, name; backend = OnDisk()) for name in ("u", "v", "T", "S", "η"))
++frs_grid  = frs_saved["u"].grid
++frs_times = frs_saved["u"].times
++frs_start = DateTime(config["time"]["start_date"])
++frs_window = Millisecond(round(Int, config["output"]["average_hours"] * 3600_000))
++frs_date(n) = Date(frs_start + Millisecond(round(Int, 1000 * frs_times[n])) - frs_window)
++if frs_day0
++    frs_initial = findfirst(==(0), frs_times)
++    isnothing(frs_initial) && error("--day0: $ocean_output_file has no snapshot at t = 0 (times start at $(first(frs_times)) s)")
++    maximum(abs, interior(frs_saved["S"][frs_initial])) > 0 ||
++        error("--day0: the t = 0 snapshot of S in $ocean_output_file is all zeros (an averaged output's empty first record)")
++    frs_chosen = [frs_initial]
++else
++    frs_chosen = [n for n in findall(>(0), frs_times) if frs_from ≤ frs_date(n) ≤ frs_to][1:frs_every:end]
++end
++isempty(frs_chosen) && error("No daily average of $experiment between $frs_from and $frs_to")
++
++frs_model_faces, frs_model_lon = frs_faces(frs_grid)
++frs_u, frs_v = XFaceField(frs_grid), YFaceField(frs_grid)
++frs_T, frs_S = CenterField(frs_grid), CenterField(frs_grid)
++frs_model_sums = frs_sums(length(frs_model_faces), size(frs_grid, 3))
++frs_model_dates = Date[]
++for (frs_k, n) in enumerate(frs_chosen)
++    for (field, name) in ((frs_u, "u"), (frs_v, "v"), (frs_T, "T"), (frs_S, "S"))
++        interior(field) .= interior(frs_saved[name][n])
++    end
++    fill_halo_regions!((frs_u, frs_v, frs_T, frs_S))
++    update_zstar_scaling!(frs_grid, frs_saved["η"][n])
++    frs_accumulate!(frs_model_sums, frs_grid, frs_model_faces, frs_u, frs_v, frs_T, frs_S)
++    push!(frs_model_dates, frs_day0 ? frs_from : frs_date(n))
++    frs_k % 10 == 0 && @info @sprintf("Model: %d / %d days (%s)", frs_k, length(frs_chosen), frs_date(n))
++end
++frs_model = frs_means(frs_model_sums, length(frs_model_dates))
++
++#####
++##### GLORYS, on the same days that have its gateway transports
++#####
++
++frs_glorys_dates = frs_day0 ? [frs_from] :
++                   filter(date -> isfile(joinpath(glorys_transport_dir(config), "$date.jld2")), frs_model_dates)
++isempty(frs_glorys_dates) && error("No GLORYS gateway transports for these days: analysis/validation_diagnostics.jl GLORYS --run $config_file")
++frs_glorys_grid, frs_region, frs_levels = glorys_section_grid(frs_lons, frs_lats, first(frs_glorys_dates))
++frs_glorys_faces, frs_glorys_lon = frs_faces(frs_glorys_grid)
++frs_glorys_sums = frs_sums(length(frs_glorys_faces), size(frs_glorys_grid, 3))
++for (frs_k, date) in enumerate(frs_glorys_dates)
++    u, v, T, S = glorys_section_fields(frs_glorys_grid, frs_region, frs_levels, date)
++    frs_accumulate!(frs_glorys_sums, frs_glorys_grid, frs_glorys_faces, u, v, T, S)
++    frs_k % 10 == 0 && @info @sprintf("GLORYS: %d / %d days", frs_k, length(frs_glorys_dates))
++end
++frs_glorys = frs_means(frs_glorys_sums, length(frs_glorys_dates))
++length(frs_glorys_dates) < length(frs_model_dates) &&
++    @warn "GLORYS on $(length(frs_glorys_dates)) of the $(length(frs_model_dates)) model days: the means are over different days"
++
++#####
++##### Table: volume and freshwater by band and layer, and the split of the difference
++#####
++
++function frs_part(means, lon, band, layer)
++    V, F = 0.0, 0.0
++    for m in eachindex(lon), k in axes(means.V, 2)
++        band[2] ≤ lon[m] < band[3] || continue
++        d = means.depth[m, k]
++        (isfinite(d) && layer[2] ≤ d < layer[3]) || continue
++        V += means.V[m, k]; F += means.F[m, k]
++    end
++    return (; V, F, f = V != 0 ? F / V : NaN)
++end
++
++frs_name = frs_day0 ? "fram_section_day0_$(frs_from)" : "fram_section_$(frs_from)_$(frs_to)"
++frs_report = IOBuffer()
++println(frs_report, "# Fram Strait section (78°50′N): $experiment against GLORYS\n")
++frs_day0 && println(frs_report, "**Day 0:** the model's initial state (t = 0 snapshot) against GLORYS's daily mean of $frs_from, ",
++                    "which it is built from. Differences here come from the initialization, not the model's dynamics.\n")
++println(frs_report, "Means over $(length(frs_model_dates)) model days and $(length(frs_glorys_dates)) GLORYS days, $frs_from to $frs_to ",
++        "(every $frs_every days). Positive into the Arctic (northward). V volume (Sv), F freshwater relative to $frs_Sᵣ ",
++        "(mSv), f = F/V. ΔF = ΔV f_G + V_G Δf + ΔV Δf: more or less water, fresher or saltier water, both.\n")
++println(frs_report, "| Band | Layer | V model | V GLORYS | F model | F GLORYS | f model | f GLORYS | ΔF | ΔV f_G | V_G Δf | ΔV Δf |")
++println(frs_report, "|---|---|---|---|---|---|---|---|---|---|---|---|")
++frs_total = Dict("model" => [0.0, 0.0], "GLORYS" => [0.0, 0.0])
++for band in frs_bands, layer in frs_layers
++    m = frs_part(frs_model, frs_model_lon, band, layer)
++    g = frs_part(frs_glorys, frs_glorys_lon, band, layer)
++    frs_total["model"] .+= (m.V, m.F); frs_total["GLORYS"] .+= (g.V, g.F)
++    ΔV, Δf = m.V - g.V, m.f - g.f
++    println(frs_report, @sprintf("| %s | %s | %.2f | %.2f | %.1f | %.1f | %.4f | %.4f | %+.1f | %+.1f | %+.1f | %+.1f |",
++                                 band[1], layer[1], m.V, g.V, 1000 * m.F, 1000 * g.F, m.f, g.f, 1000 * (m.F - g.F),
++                                 1000 * ΔV * g.f, 1000 * g.V * Δf, 1000 * ΔV * Δf))
++end
++println(frs_report, @sprintf("| all | all | %.2f | %.2f | %.1f | %.1f | | | %+.1f | | | |",
++                             frs_total["model"][1], frs_total["GLORYS"][1], 1000 * frs_total["model"][2],
++                             1000 * frs_total["GLORYS"][2], 1000 * (frs_total["model"][2] - frs_total["GLORYS"][2])))
++println(frs_report, "\nThe totals should be close to tsubouchi_comparison.md's Fram Strait means over the same days ",
++        "(these are from daily means: no covariance within the day).")
++frs_report_file = joinpath(output_dir, "$frs_name.md")
++write(frs_report_file, take!(frs_report))
++print(read(frs_report_file, String))
++
++#####
++##### Figure: S, T and the across-section velocity, model and GLORYS, against distance from Svalbard
++#####
++
++# Distance along the section (km) of each face's centre, from the faces' widths; depth on the reference levels
++function frs_matrix(means, field)
++    x = cumsum(means.width) .- means.width ./ 2
++    x = x ./ 1e3
++    z = [let d = filter(isfinite, means.depth[:, k]); isempty(d) ? NaN : sum(d) / length(d) end for k in axes(field, 2)]
++    keep = findall(isfinite, z)
++    order = sortperm(z[keep])
++    return x, z[keep][order], field[:, keep][:, order]
++end
++
++frs_figure = Figure(size = (1500, 1100))
++Label(frs_figure[0, 1:2], "Fram Strait, 78°50′N, $frs_from to $frs_to: model (left) and GLORYS (right); x from Svalbard (east) to Greenland (west)";
++      fontsize = 16)
++frs_specs = [(:S, "salinity", :haline, (33.0, 35.2)), (:T, "temperature (°C)", :thermal, (-1.8, 6.0)),
++             (:north, "northward velocity (m/s)", :balance, (-0.25, 0.25))]
++for (r, (name, label, cmap, crange)) in enumerate(frs_specs)
++    for (c, (source, means, lon)) in enumerate((("model", frs_model, frs_model_lon), ("GLORYS", frs_glorys, frs_glorys_lon)))
++        x, z, values = frs_matrix(means, getproperty(means, name))
++        ax = Axis(frs_figure[r, c]; title = "$source: $label", xlabel = "distance from Svalbard (km)", ylabel = "depth (m)",
++                  yreversed = true, limits = (nothing, (0, frs_depth)))
++        hm = heatmap!(ax, x, z, values; colormap = cmap, colorrange = crange, nan_color = :grey80)
++        greenwich = findfirst(<(0), lon)   # the first face west of 0°E
++        isnothing(greenwich) || vlines!(ax, [x[greenwich]]; color = :black, linestyle = :dash, linewidth = 1)
++        c == 2 && Colorbar(frs_figure[r, 3], hm; label)
++    end
++end
++frs_figure_file = joinpath(figure_dir, "$frs_name.png")
++save(frs_figure_file, frs_figure)
++@info "Wrote $frs_report_file and $frs_figure_file"
+diff --git a/test/README.md b/test/README.md
+index 41a41b7..574d16e 100644
+--- a/test/README.md
++++ b/test/README.md
+@@ -28,7 +28,7 @@ PANARCTIC_TESTS=unit,model julia +1.13 --project=. test/runtests.jl   # some gro
+ | `unit` | `unit.jl`, and the validation datasets' diagnostics that need no run |
+ | `model` | the main run (`ci`: 2 days, 12-hour averages), offline transports |
+ | `variant` | `ci_variant` (the same 2 days, daily averages, the other options), offline transports |
+-| `validation` | `compare_with_validation.jl` for `ci`; `--output-dir`; GLORYS's domain-wide files (`download_glorys.jl`); `circulation_maps.jl` |
++| `validation` | `compare_with_validation.jl` for `ci`; `--output-dir`; GLORYS's domain-wide files (`download_glorys.jl`); the gateway analyses (`bering_head.jl`, `bering_geometry.jl`, `fram_section.jl`, `arctic_budget.jl`); `circulation_maps.jl` |
+ | `validation_runs` | `compare_with_validation.jl` for `ci` and `ci_variant` together |
+ | `figures` | the plotting scripts, on `ci` |
+ | `restart` | `ci`'s restart (`ci_restart`); last, as it appends to `ci`'s output |
+diff --git a/test/runtests.jl b/test/runtests.jl
+index 2e7a95c..e9590d2 100644
+--- a/test/runtests.jl
++++ b/test/runtests.jl
+@@ -202,6 +202,22 @@ in_process = ("PANARCTIC_IN_PROCESS" => "true",)   # compare_with_validation.jl:
+         @test julia("analysis/circulation_maps.jl", config("ci"), "--zoom", "pacific")
+         @test isfile(joinpath(figures("ci"), "$(name)_pacific_surface.png"))
+     end
++    @testset "Gateways: Bering, Fram, the Arctic's budget" begin
++        # After compare_with_validation.jl (GLORYS's gateway transports) and the domain-wide free surface above
++        days = "2005-09-05_2005-09-06"
++        @test julia("analysis/bering_head.jl", config("ci"))
++        @test isfile(joinpath(output("ci"), "bering_head_$days.md")) && isfile(joinpath(figures("ci"), "bering_head_$days.png"))
++        @test julia("analysis/bering_geometry.jl", config("ci"))
++        @test isfile(joinpath(output("ci"), "bering_geometry.md")) && isfile(joinpath(figures("ci"), "bering_geometry.png"))
++        @test julia("analysis/fram_section.jl", config("ci"), "--every", "1")
++        @test isfile(joinpath(output("ci"), "fram_section_$days.md")) && isfile(joinpath(figures("ci"), "fram_section_$days.png"))
++        # Channels narrower than the 100 km grid (the Archipelago's) are taken as closed, not an error
++        @test julia("analysis/arctic_budget.jl", config("ci"), "--every", "1")
++        jldopen(joinpath(output("ci"), "arctic_budget_$days.jld2")) do file
++            @test all(isfinite, file["model/fram_strait/total"])
++        end
++        @test isfile(joinpath(figures("ci"), "arctic_budget_$days.png"))
++    end
+ end
+ 
+ "validation_runs" in groups && @testset "Validation of two runs together" begin
+-- 
+2.43.0
+
