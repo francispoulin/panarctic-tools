@@ -1,0 +1,1420 @@
+From 9d439316777487785a04a8623f55385030f73d61 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 06:39:23 -0500
+Subject: [PATCH] Archipelago and Atlantic Water analyses, and the sea floor
+ gridded on several grids
+
+Four analyses, model against GLORYS, behind the December Archipelago and Atlantic Water work:
+- analysis/archipelago.jl: the cross-sections of Nares Strait, Jones and Lancaster Sounds on both
+  grids, the transport through each, and the sea-level head across the Archipelago.
+- analysis/channel_ice.jl: sea ice in the channels and Davis Strait day by day: concentration,
+  thickness, ice speed and stationary share, surface ocean velocity, and the ice-ocean stress
+  along each channel.
+- analysis/atlantic_inflow.jl: inflow and outflow through every section and the Atlantic
+  boundary with their transport-weighted temperature and salinity, along the Atlantic Water path.
+- analysis/bathymetry_gridding.jl: the sea floor around Bering Strait gridded on several model
+  grids (--grids) from GEBCO and GLORYS (--sources), against the source data.
+
+Tests (validation group): archipelago, atlantic_inflow and bathymetry_gridding (one 100 km grid,
+GLORYS only) run on the CI run and write their outputs. channel_ice.jl needs the channels open on
+the grid (about 15 km or finer), so it is not run at CI's 100 km. README: the four commands.
+
+From panarctic-tools patches 162, 163, 203, 228, 230, 231, 233, 244.
+---
+ README.md                       |   9 +
+ analysis/archipelago.jl         | 302 ++++++++++++++++++++++
+ analysis/atlantic_inflow.jl     | 248 ++++++++++++++++++
+ analysis/bathymetry_gridding.jl | 442 ++++++++++++++++++++++++++++++++
+ analysis/channel_ice.jl         | 310 ++++++++++++++++++++++
+ test/README.md                  |   2 +-
+ test/runtests.jl                |  11 +
+ 7 files changed, 1323 insertions(+), 1 deletion(-)
+ create mode 100644 analysis/archipelago.jl
+ create mode 100644 analysis/atlantic_inflow.jl
+ create mode 100644 analysis/bathymetry_gridding.jl
+ create mode 100644 analysis/channel_ice.jl
+
+diff --git a/README.md b/README.md
+index 94802a3..0eb1ab0 100644
+--- a/README.md
++++ b/README.md
+@@ -92,6 +92,15 @@ julia +1.13 --project=. analysis/fram_section.jl    [config.toml]   # T, S and v
+ julia +1.13 --project=. analysis/arctic_budget.jl   [config.toml]   # the Arctic's volume budget through its gateways and the Archipelago's channels
+ ```
+ 
++Four more follow the Archipelago and the Atlantic Water:
++
++```bash
++julia +1.13 --project=. analysis/archipelago.jl         [config.toml]   # the Archipelago's channels and the sea-level head across them
++julia +1.13 --project=. analysis/channel_ice.jl         [config.toml]   # sea ice and ice–ocean stress in Nares, Lancaster and Davis (needs a grid that resolves the channels)
++julia +1.13 --project=. analysis/atlantic_inflow.jl     [config.toml]   # inflow and outflow temperature and salinity along the Atlantic Water path
++julia +1.13 --project=. analysis/bathymetry_gridding.jl [config.toml]   # the sea floor around Bering Strait on several model grids, from GEBCO and GLORYS (--grids, --sources)
++```
++
+ ## Figures and movies
+ 
+ Plotting is separate from the model run. There is one script per figure or movie; each takes the same config file as `panarctic.jl` and writes to `figure_dir/<experiment>/` (default `figures/test/`), separate from the model output:
+diff --git a/analysis/archipelago.jl b/analysis/archipelago.jl
+new file mode 100644
+index 0000000..490e6b5
+--- /dev/null
++++ b/analysis/archipelago.jl
+@@ -0,0 +1,302 @@
++# The Canadian Arctic Archipelago: why does too little water leave the Arctic through it (and so too much through Fram
++# Strait)? Two checks, model against GLORYS on its own grid:
++#
++#   1. Geometry: the channels' cross-sections along Nares Strait (Kennedy Channel), Jones Sound and Lancaster Sound, from
++#      the sea floor sampled every kilometre along each section (nearest cell centre): wet width, cross-sectional area,
++#      deepest point. Narrower or shallower channels than GLORYS's point at the bathymetry or the resolution.
++#   2. What drives the throughflow: the net transport through each channel (and Davis Strait), and the sea-level
++#      difference across the Archipelago, from the Arctic side (Lincoln Sea for Nares; the eastern Beaufort Sea for
++#      Jones and Lancaster) to northern Baffin Bay: area-weighted means of η over boxes. A head that is too small points
++#      at the large scale (for example the Arctic's steric height, with its salinity); a right head with too little
++#      transport points at the channels' resistance (geometry, bottom friction, ice).
++#
++#   julia +1.13 --project=. analysis/archipelago.jl config.toml [--every 5] [--from yyyy-mm-dd] [--to yyyy-mm-dd] [--output-dir run folder]
++#
++# The sections are defined here, not in sections.toml (positive into the Arctic: northward through Nares, westward
++# through Jones and Lancaster); each end should be on land on both grids (warned otherwise). The model from its daily
++# averages (arctic_ocean.jld2: u, v, T, S, η) every `--every` days between `--from` and `--to`; GLORYS on those of the
++# same days that have its gateway transports (analysis/validation_diagnostics.jl GLORYS --run), from small boxes around
++# each section and over each sea-level box (downloaded once). Offline transports, from daily means, for both.
++#
++# Writes archipelago.md to `output_dir` and archipelago.png to `figure_dir`. CPU only.
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../domain.jl")              # φ_south: GLORYS's domain-wide files (validation/glorys.jl)
++include("../transports.jl")
++include("../validation/glorys.jl")
++
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Models.HydrostaticFreeSurfaceModels: update_zstar_scaling!
++using Oceananigans.BoundaryConditions: fill_halo_regions!
++using Oceananigans.Operators: Azᶜᶜᶜ
++using CairoMakie, Dates, Printf
++
++# Positive transport flows to the right walking from the first waypoint to the last (transports.jl)
++const caa_sections = [("nares_strait",    [-62.0, -72.0], [80.6, 80.3]),    # Kennedy Channel, Greenland to Ellesmere
++                      ("jones_sound",     [-84.0, -84.0], [77.0, 75.7]),    # Ellesmere to Devon Island
++                      ("lancaster_sound", [-88.0, -88.0], [75.3, 73.0])]    # Devon Island to Brodeur Peninsula (Baffin)
++const caa_reference = ("davis_strait", Float64.(section_waypoints()["davis_strait"]["lon"]),
++                       Float64.(section_waypoints()["davis_strait"]["lat"]))
++
++# Sea-level boxes (longitude range, latitude range) and the heads across the Archipelago
++const caa_boxes = Dict("lincoln_sea"    => ((-70.0, -45.0), (82.0, 84.0)),
++                       "beaufort_east"  => ((-135.0, -122.0), (72.0, 75.0)),
++                       "baffin_north"   => ((-78.0, -62.0), (74.5, 77.0)))
++const caa_heads = [("nares", "lincoln_sea", "baffin_north"), ("jones_lancaster", "beaufort_east", "baffin_north")]
++
++#####
++##### 1. Geometry: the sea floor along each section
++#####
++
++# Points every `step` km along the great circles through the waypoints, and their distances from the first (km)
++function caa_path(lons, lats; step = 1.0)
++    points, distances, total = Tuple{Float64, Float64}[], Float64[], 0.0
++    for s in 1:length(lons)-1
++        a, b = unit_vector(lons[s], lats[s]), unit_vector(lons[s+1], lats[s+1])
++        Ω = acos(clamp(dot3(a, b), -1, 1))
++        L = 6371.0 * Ω
++        n = max(1, ceil(Int, L / step))
++        for m in (s == 1 ? 0 : 1):n
++            t = m / n
++            p = (sin((1 - t) * Ω) .* a .+ sin(t * Ω) .* b) ./ sin(Ω)
++            push!(points, (atand(p[2], p[1]), asind(clamp(p[3], -1, 1))))
++            push!(distances, total + t * L)
++        end
++        total += L
++    end
++    return points, distances
++end
++
++# Width (km, where the sea floor is below sea level on both sides of an interval), area (km²) and deepest point (m)
++function caa_cross_section(depths, distances)
++    width, area = 0.0, 0.0
++    for m in 1:length(depths)-1
++        Δd = distances[m+1] - distances[m]
++        (depths[m] > 0 && depths[m+1] > 0) && (width += Δd)
++        area += (depths[m] + depths[m+1]) / 2 * Δd / 1000
++    end
++    return (; width, area, deepest = maximum(depths))
++end
++
++# The model's column depth at each point: the nearest cell centre among those near the section
++function caa_model_depths(points, λ, φ, H)
++    λs, φs = first.(points), last.(points)
++    near = [I for I in CartesianIndices(λ)
++            if minimum(φs) - 1 ≤ φ[I] ≤ maximum(φs) + 1 && minimum(λs) - 3 ≤ λ[I] ≤ maximum(λs) + 3]
++    x = [unit_vector(λ[I], φ[I]) for I in near]
++    return [H[near[argmax([dot3(xᵢ, unit_vector(p...)) for xᵢ in x])]] for p in points]
++end
++
++# GLORYS's depth (deptho) at each point: the nearest of its cells in the box around the section
++function caa_glorys_depths(points, lons, lats)
++    region = BoundingBox(longitude = (minimum(lons) - 1, maximum(lons) + 1), latitude = (minimum(lats) - 1, maximum(lats) + 1))
++    static = read_glorys(:depth, GLORYSStatic(), region)
++    depth(p) = (d = static.data[argmin(abs.(static.lon .- p[1])), argmin(abs.(static.lat .- p[2]))]; isfinite(d) ? max(d, 0.0) : 0.0)
++    return depth.(points)
++end
++
++#####
++##### The model
++#####
++
++caa_every = parse(Int, command_line_option("every", "5"))
++caa_start = DateTime(config["time"]["start_date"])
++caa_from  = Date(command_line_option("from", string(Date(config["time"]["start_date"]))))
++caa_to    = Date(command_line_option("to", string(Date(DateTime(config["time"]["end_date"]) - Millisecond(1)))))
++
++caa_saved = Dict(name => FieldTimeSeries(ocean_output_file, name; backend = OnDisk()) for name in ("u", "v", "T", "S", "η"))
++caa_grid  = caa_saved["u"].grid
++caa_times = caa_saved["u"].times
++caa_Nx, caa_Ny = size(caa_grid, 1), size(caa_grid, 2)
++
++caa_underlying = caa_grid.underlying_grid
++# Cell centres by λnode/φnode, not λnodes/φnodes: on an OrthogonalSphericalShellGrid λnodes(grid, C, C, C)[i, j] is
++# cell (i-2, j-2) (coordinate arrays with halo H+2, sliced with H; found 8 Dec 2026, patch 230).
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
++caa_λ = [λnode(i, j, 1, caa_underlying, Center(), Center(), Center()) for i in 1:size(caa_underlying, 1), j in 1:size(caa_underlying, 2)]
++caa_φ = [φnode(i, j, 1, caa_underlying, Center(), Center(), Center()) for i in 1:size(caa_underlying, 1), j in 1:size(caa_underlying, 2)]
++if ndims(caa_λ) == 1   # a latitude-longitude grid: one longitude per i, one latitude per j
++    caa_λ, caa_φ = [caa_λ[i] for i in 1:caa_Nx, j in 1:caa_Ny], [caa_φ[j] for i in 1:caa_Nx, j in 1:caa_Ny]
++end
++caa_λ = mod.(caa_λ .+ 180, 360) .- 180
++caa_H = max.(-Array(caa_grid.immersed_boundary.bottom_height[1:caa_Nx, 1:caa_Ny, 1]), 0.0)
++caa_A = [Azᶜᶜᶜ(i, j, 1, caa_underlying) for i in 1:caa_Nx, j in 1:caa_Ny]
++
++caa_window   = Millisecond(round(Int, config["output"]["average_hours"] * 3600_000))
++caa_date(n)  = Date(caa_start + Millisecond(round(Int, 1000 * caa_times[n])) - caa_window)
++caa_averages = [n for n in findall(>(0), caa_times) if caa_from ≤ caa_date(n) ≤ caa_to]
++isempty(caa_averages) && error("No daily average of $experiment between $caa_from and $caa_to")
++caa_chosen = caa_averages[1:caa_every:end]
++
++# Geometry on both grids
++caa_geometry = Dict{String, NamedTuple}()
++for (section, lons, lats) in caa_sections
++    points, distances = caa_path(lons, lats)
++    model_depths  = caa_model_depths(points, caa_λ, caa_φ, caa_H)
++    glorys_depths = caa_glorys_depths(points, lons, lats)
++    for (source, depths) in (("model", model_depths), ("GLORYS", glorys_depths))
++        (first(depths) > 0 || last(depths) > 0) &&
++            @warn "Section $section: an end is in the water on the $source grid (depths $(first(depths)), $(last(depths)) m); widen it"
++    end
++    caa_geometry[section] = (; distances, model_depths, glorys_depths,
++                               model = caa_cross_section(model_depths, distances),
++                               glorys = caa_cross_section(glorys_depths, distances))
++end
++
++# Transports and sea levels, day by day
++caa_box_masks = Dict(name => [(lon[1] ≤ caa_λ[i, j] ≤ lon[2]) & (lat[1] ≤ caa_φ[i, j] ≤ lat[2]) & (caa_H[i, j] > 0)
++                              for i in 1:caa_Nx, j in 1:caa_Ny] for (name, (lon, lat)) in caa_boxes)
++for (name, mask) in caa_box_masks
++    any(mask) || error("Sea-level box $name has no ocean cell on the model grid")
++end
++
++caa_all_sections = vcat(caa_sections, [caa_reference])
++caa_model_sections = [(section, section_faces(on_architecture(CPU(), caa_grid), lons, lats)...)
++                      for (section, lons, lats) in caa_all_sections]
++caa_u, caa_v = XFaceField(caa_grid), YFaceField(caa_grid)
++caa_T, caa_S = CenterField(caa_grid), CenterField(caa_grid)
++caa_model_transports = section_transports(caa_grid, caa_u, caa_v, caa_T, caa_S, caa_model_sections)
++
++caa_series = Dict{Tuple{String, String}, Vector{Float64}}()   # (source, name) => values, on caa_dates[source]
++caa_dates  = Dict("model" => Date[], "GLORYS" => Date[])
++
++for (caa_k, n) in enumerate(caa_chosen)
++    for (field, name) in ((caa_u, "u"), (caa_v, "v"), (caa_T, "T"), (caa_S, "S"))
++        interior(field) .= interior(caa_saved[name][n])
++    end
++    fill_halo_regions!((caa_T, caa_S))
++    η = Array(interior(caa_saved["η"][n]))[:, :, 1]
++    update_zstar_scaling!(caa_grid, caa_saved["η"][n])
++    push!(caa_dates["model"], caa_date(n))
++    for (section, _, _) in caa_all_sections
++        push!(get!(caa_series, ("model", section), Float64[]), compute!(caa_model_transports["$(section)_volume"])[1, 1, 1])
++    end
++    for (name, mask) in caa_box_masks
++        push!(get!(caa_series, ("model", name), Float64[]), sum(η[mask] .* caa_A[mask]) / sum(caa_A[mask]))
++    end
++    caa_k % 20 == 0 && @info @sprintf("Model: %d / %d days (%s)", caa_k, length(caa_chosen), caa_date(n))
++end
++
++#####
++##### GLORYS, on those days that have its gateway transports
++#####
++
++caa_glorys_dir = glorys_transport_dir(config)
++caa_dates["GLORYS"] = filter(date -> isfile(joinpath(caa_glorys_dir, "$date.jld2")), caa_dates["model"])
++@info "GLORYS: $(length(caa_dates["GLORYS"])) of the $(length(caa_chosen)) days (those with GLORYS transports in $caa_glorys_dir)"
++
++if !isempty(caa_dates["GLORYS"])
++    for (section, lons, lats) in caa_all_sections
++        glorys_section, region, levels = glorys_section_grid(lons, lats, first(caa_dates["GLORYS"]))
++        sᵘ, sᵛ = section_faces(glorys_section, lons, lats)
++        caa_series[("GLORYS", section)] = map(caa_dates["GLORYS"]) do date
++            u, v, T, S = glorys_section_fields(glorys_section, region, levels, date)
++            compute!(section_transports(glorys_section, u, v, T, S, [(section, sᵘ, sᵛ)])["$(section)_volume"])[1, 1, 1]
++        end
++        @info "GLORYS: section $section done"
++    end
++    for (name, (lon, lat)) in caa_boxes
++        region = BoundingBox(longitude = lon, latitude = lat)
++        caa_series[("GLORYS", name)] = map(caa_dates["GLORYS"]) do date
++            zos = read_glorys(:free_surface, GLORYSDaily(), region; date)
++            weight = [isfinite(zos.data[i, j]) ? cosd(zos.lat[j]) : 0.0 for i in eachindex(zos.lon), j in eachindex(zos.lat)]
++            sum(ifelse.(weight .> 0, zos.data, 0.0) .* weight) / sum(weight)
++        end
++        @info "GLORYS: sea-level box $name done"
++    end
++end
++
++# The heads across the Archipelago (m)
++for source in ("model", "GLORYS"), (head, upstream, downstream) in caa_heads
++    haskey(caa_series, (source, upstream)) || continue
++    caa_series[(source, "head_$head")] = caa_series[(source, upstream)] .- caa_series[(source, downstream)]
++end
++for source in ("model", "GLORYS")
++    haskey(caa_series, (source, first(first(caa_sections)))) || continue
++    caa_series[(source, "archipelago_sum")] = sum(caa_series[(source, section)] for (section, _, _) in caa_sections)
++end
++
++#####
++##### Tables and figure
++#####
++
++caa_format(x, places) = isfinite(x) ? @sprintf("%.*f", places, x) : "–"
++function caa_mean(source, name, dates)
++    haskey(caa_series, (source, name)) || return NaN
++    found = [v for (d, v) in zip(caa_dates[source], caa_series[(source, name)]) if d in dates]
++    return isempty(found) ? NaN : sum(found) / length(found)
++end
++caa_pair(name, dates, places; scale = 1) =
++    caa_format(scale * caa_mean("model", name, dates), places) * " / " * caa_format(scale * caa_mean("GLORYS", name, dates), places)
++
++caa_rows = vcat([s for (s, _, _) in caa_sections], ["archipelago_sum", first(caa_reference)])
++caa_head_rows = vcat(["head_$h" for (h, _, _) in caa_heads], sort(collect(keys(caa_boxes))))
++caa_common = Set(caa_dates["GLORYS"])
++caa_months = sort(unique(firstdayofmonth.(caa_dates["model"])))
++
++caa_table = IOBuffer()
++println(caa_table, "# Canadian Arctic Archipelago: $experiment\n")
++println(caa_table, "Model every $caa_every days from $(first(caa_dates["model"])) to $(last(caa_dates["model"])); GLORYS on ",
++        "$(length(caa_dates["GLORYS"])) of those days. Transports positive into the Arctic; heads from the Arctic side to ",
++        "northern Baffin Bay (positive drives flow out of the Arctic).\n")
++
++println(caa_table, "## 1. Cross-sections, model / GLORYS (sea floor sampled every km along the section)\n")
++println(caa_table, "| Section | wet width (km) | area (km²) | deepest (m) |")
++println(caa_table, "|---|---|---|---|")
++for (section, _, _) in caa_sections
++    g = caa_geometry[section]
++    println(caa_table, "| $section | ", caa_format(g.model.width, 0), " / ", caa_format(g.glorys.width, 0), " | ",
++            caa_format(g.model.area, 1), " / ", caa_format(g.glorys.area, 1), " | ",
++            caa_format(g.model.deepest, 0), " / ", caa_format(g.glorys.deepest, 0), " |")
++end
++
++if !isempty(caa_common)
++    println(caa_table, "\n## 2. Means over the $(length(caa_common)) days with both, model / GLORYS\n")
++    println(caa_table, "| Transport | Sv |\n|---|---|")
++    foreach(r -> println(caa_table, "| $r | ", caa_pair(r, caa_common, 2), " |"), caa_rows)
++    println(caa_table, "\n| Sea level | cm |\n|---|---|")
++    foreach(r -> println(caa_table, "| $r | ", caa_pair(r, caa_common, 1; scale = 100), " |"), caa_head_rows)
++    println(caa_table, "\nThe box levels have different references in the model and GLORYS; compare the heads.")
++end
++
++println(caa_table, "\n## 3. By month, model / GLORYS\n")
++println(caa_table, "| | ", join(Dates.format.(caa_months, "yyyy-mm"), " | "), " |")
++println(caa_table, "|---|", repeat("---|", length(caa_months)))
++for (r, caa_unit, caa_scale, caa_places) in vcat([(r, "Sv", 1, 2) for r in caa_rows], [("head_$h", "cm", 100, 1) for (h, _, _) in caa_heads])
++    cells = map(caa_months) do caa_month
++        caa_pair(r, Set(d for d in caa_dates["model"] if firstdayofmonth(d) == caa_month), caa_places; scale = caa_scale)
++    end
++    println(caa_table, "| $r ($caa_unit) | ", join(cells, " | "), " |")
++end
++
++caa_table_file = joinpath(output_dir, "archipelago.md")
++write(caa_table_file, take!(caa_table))
++print(read(caa_table_file, String))
++@info "Wrote $caa_table_file"
++
++caa_figure = Figure(size = (1500, 1000))
++Label(caa_figure[0, 1:4], "$experiment: Canadian Arctic Archipelago, model (red) and GLORYS (black)")
++caa_day(source) = [Dates.value(d - Date(caa_start)) for d in caa_dates[source]]
++for (c, (section, _, _)) in enumerate(caa_sections)
++    g = caa_geometry[section]
++    ax = Axis(caa_figure[1, c]; title = section, xlabel = "distance along the section (km)", ylabel = "depth (m)",
++              yreversed = true)
++    lines!(ax, g.distances, g.model_depths; color = :red)
++    lines!(ax, g.distances, g.glorys_depths; color = :black)
++end
++for (c, r) in enumerate(caa_rows)
++    ax = Axis(caa_figure[2, c]; title = r, ylabel = "Sv")
++    for (source, color) in (("model", :red), ("GLORYS", :black))
++        haskey(caa_series, (source, r)) && lines!(ax, caa_day(source), caa_series[(source, r)]; color)
++    end
++end
++for (c, (h, _, _)) in enumerate(caa_heads)
++    ax = Axis(caa_figure[3, c]; title = "head $h", ylabel = "cm", xlabel = "days since $(Date(caa_start))")
++    for (source, color) in (("model", :red), ("GLORYS", :black))
++        haskey(caa_series, (source, "head_$h")) && lines!(ax, caa_day(source), 100 .* caa_series[(source, "head_$h")]; color)
++    end
++end
++caa_figure_file = joinpath(figure_dir, "archipelago.png")
++save(caa_figure_file, caa_figure)
++@info "Wrote $caa_figure_file"
+diff --git a/analysis/atlantic_inflow.jl b/analysis/atlantic_inflow.jl
+new file mode 100644
+index 0000000..c87179a
+--- /dev/null
++++ b/analysis/atlantic_inflow.jl
+@@ -0,0 +1,248 @@
++# Where does the Atlantic Water lose its heat? The inflow and the outflow through every section of sections.toml, and
++# through the Atlantic open boundary, each with its volume and its transport-weighted temperature and salinity, for a
++# run and for GLORYS on its own grid, along the Atlantic Water's path: in over the Greenland-Scotland Ridge (Denmark
++# Strait, Iceland-Scotland with the Faroe-Shetland inflow, the North Sea), out of the Nordic Seas into the Arctic through
++# the Barents Sea Opening and Fram Strait (the West Spitsbergen Current is Fram's inflow); Davis and Bering for
++# completeness.
++#
++#   julia +1.13 --project=. analysis/atlantic_inflow.jl config.toml [--every 5] [--from yyyy-mm-dd] [--to yyyy-mm-dd] [--output-dir run folder]
++#
++# "Inflow" is the positive direction of each section (into the Arctic, or north into the Nordic Seas), "outflow" the
++# negative one; each face and level counts in one or the other by the sign of its own flow. For each,
++#     volume       Σ s u A                         Sv
++#     temperature  Σ s u A T / Σ s u A             °C, the transport-weighted temperature (heat / (ρ cₚ volume))
++#     salinity     Σ s u A S / Σ s u A             g/kg
++# with the faces, signs and face values of T and S of transports.jl (section_faces, u_flux, v_flux), on the model grid
++# and on GLORYS's (glorys_section_grid), as for the gateway transports.
++#
++# Reading it: if the inflow over the Greenland-Scotland Ridge is already colder than GLORYS's, the water enters the
++# Nordic Seas too cold (the boundary, or the North Atlantic inside the domain); if it is right there but too cold at the
++# Barents Sea Opening and in the West Spitsbergen Current, it cools on the way through the Nordic Seas (air-sea heat loss,
++# mixing); a volume error with the right temperature is a dynamics question instead.
++#
++# The model from its daily averages (arctic_ocean.jld2: u, v, T, S, η) every `--every` days (default 5) between `--from`
++# and `--to` (default: the whole run); GLORYS on those of the same days for which the GLORYS gateway transports exist
++# (analysis/validation_diagnostics.jl GLORYS --run), from the small boxes around each section (downloaded once; a section
++# that the GLORYS transports did not include is downloaded now). The Atlantic boundary is the model's only (it is
++# GLORYS's by construction). Offline, so the covariance of u with T and S within a day is left out, for both.
++#
++# Writes atlantic_inflow.md to `output_dir` (means over the common days, model over the whole period, monthly inflow
++# temperatures) and atlantic_inflow.png to `figure_dir`. CPU only.
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../transports.jl")
++include("../validation/glorys.jl")
++
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Models.HydrostaticFreeSurfaceModels: update_zstar_scaling!
++using Oceananigans.BoundaryConditions: fill_halo_regions!
++using CairoMakie, Dates, Printf
++
++const aw_directions = (inflow = 1, outflow = -1)
++const aw_path_order = ["atlantic_boundary", "denmark_strait", "iceland_scotland", "north_sea", "barents_sea_opening",
++                       "fram_strait", "davis_strait", "bering_strait"]
++
++#####
++##### Inflow and outflow through a section
++#####
++
++# The flux of a face, kept only where the flow goes in direction `d` (+1 or -1) across the section
++@inline aw_directed(F, flow, d) = ifelse(d * flow > 0, F, zero(F))
++@inline aw_u_flux(i, j, k, grid, sᵘ, u, c, α, β, d) =
++    aw_directed(u_flux(i, j, k, grid, sᵘ, u, c, α, β), (@inbounds sᵘ[i, j] * u[i, j, k]), d)
++@inline aw_v_flux(i, j, k, grid, sᵛ, v, c, α, β, d) =
++    aw_directed(v_flux(i, j, k, grid, sᵛ, v, c, α, β), (@inbounds sᵛ[i, j] * v[i, j, k]), d)
++
++# As section_flux (transports.jl), for one direction
++@inline function aw_section_flux(i, j, k, grid, sᵘ, sᵛ, u, v, c, α, β, d)
++    F = aw_u_flux(i, j, k, grid, sᵘ, u, c, α, β, d) + aw_v_flux(i, j, k, grid, sᵛ, v, c, α, β, d)
++    F += ifelse(i == grid.Nx, aw_u_flux(i + 1, j, k, grid, sᵘ, u, c, α, β, d), zero(F))
++    F += ifelse(j == grid.Ny, aw_v_flux(i, j + 1, k, grid, sᵛ, v, c, α, β, d), zero(F))
++    return F
++end
++
++# For each section and direction, the sums Σ s u A, Σ s u A T and Σ s u A S (Sv, Sv °C, Sv g/kg) as reductions
++function aw_directed_sums(grid, u, v, T, S, sections)
++    FT = eltype(grid)
++    arch = architecture(grid)
++    Nx, Ny = size(grid, 1), size(grid, 2)
++    sums = Dict{Tuple{String, Symbol, Symbol}, Any}()
++    for (section, sᵘ, sᵛ) in sections
++        faces = vcat(findall(!=(0), sᵘ), findall(!=(0), sᵛ))
++        i₁, i₂ = extrema(min(I[1], Nx) for I in faces)
++        j₁, j₂ = extrema(min(I[2], Ny) for I in faces)
++        signs = map(s -> on_architecture(arch, FT.(s)), (sᵘ, sᵛ))
++        for (direction, d) in pairs(aw_directions), (quantity, c) in pairs((volume = nothing, temperature = T, salinity = S))
++            α, β = isnothing(c) ? (FT(1e-6), zero(FT)) : (zero(FT), FT(1e-6))
++            flux = KernelFunctionOperation{Center, Center, Center}(aw_section_flux, grid, signs..., u, v, c, α, β, FT(d))
++            sums[(section, direction, quantity)] = Field(Reduction(sum!, Field(flux; indices = (i₁:i₂, j₁:j₂, :)), dims = (1, 2, 3)))
++        end
++    end
++    return sums
++end
++
++# The records: (source, section, direction) => (; dates, volume, temperature, salinity)
++aw_records = Dict{Tuple{Symbol, String, Symbol}, NamedTuple}()
++
++function aw_record!(records, source, date, sums)
++    for (section, direction) in unique((s, d) for (s, d, _) in keys(sums))
++        Q, QT, QS = (compute!(sums[(section, direction, q)])[1, 1, 1] for q in (:volume, :temperature, :salinity))
++        record = get!(records, (source, section, direction),
++                      (dates = Date[], volume = Float64[], temperature = Float64[], salinity = Float64[]))
++        push!(record.dates, date)
++        push!(record.volume, Q)
++        push!(record.temperature, abs(Q) > 1e-6 ? QT / Q : NaN)
++        push!(record.salinity, abs(Q) > 1e-6 ? QS / Q : NaN)
++    end
++    return nothing
++end
++
++#####
++##### The model
++#####
++
++aw_every = parse(Int, command_line_option("every", "5"))
++aw_start = DateTime(config["time"]["start_date"])
++aw_from  = Date(command_line_option("from", string(Date(config["time"]["start_date"]))))
++aw_to    = Date(command_line_option("to", string(Date(DateTime(config["time"]["end_date"]) - Millisecond(1)))))
++
++aw_saved = Dict(name => FieldTimeSeries(ocean_output_file, name; backend = OnDisk()) for name in ("u", "v", "T", "S", "η"))
++aw_grid  = aw_saved["u"].grid
++aw_times = aw_saved["u"].times
++
++# Each average covers the `average_hours` before its time; it is dated by the start of its window
++aw_window   = Millisecond(round(Int, config["output"]["average_hours"] * 3600_000))
++aw_averages = [n for n in findall(>(0), aw_times)
++               if aw_from ≤ Date(aw_start + Millisecond(round(Int, 1000 * aw_times[n])) - aw_window) ≤ aw_to]
++isempty(aw_averages) && error("No daily average of $experiment between $aw_from and $aw_to")
++aw_chosen = aw_averages[1:aw_every:end]
++aw_date(n) = Date(aw_start + Millisecond(round(Int, 1000 * aw_times[n])) - aw_window)
++
++# Every section of sections.toml (whatever the run's [transports] sections were) and the Atlantic boundary
++aw_model_sections = vcat(gateway_sections(aw_grid, Dict{String, Any}()), boundary_sections(aw_grid)[1:1])
++
++aw_u, aw_v = XFaceField(aw_grid), YFaceField(aw_grid)
++aw_T, aw_S = CenterField(aw_grid), CenterField(aw_grid)
++aw_model_sums = aw_directed_sums(aw_grid, aw_u, aw_v, aw_T, aw_S, aw_model_sections)
++
++for (aw_k, n) in enumerate(aw_chosen)
++    for (field, name) in ((aw_u, "u"), (aw_v, "v"), (aw_T, "T"), (aw_S, "S"))
++        interior(field) .= interior(aw_saved[name][n])
++    end
++    # T and S on the open-boundary faces average the edge cell with the halo: fill it with the edge value (as in
++    # analysis/transports.jl; not u, v, whose default boundary conditions would zero them on the open boundaries)
++    fill_halo_regions!((aw_T, aw_S))
++    update_zstar_scaling!(aw_grid, aw_saved["η"][n])
++    aw_record!(aw_records, :model, aw_date(n), aw_model_sums)
++    aw_k % 20 == 0 && @info @sprintf("Model: %d / %d days (%s)", aw_k, length(aw_chosen), aw_date(n))
++end
++
++#####
++##### GLORYS, on those days that have its gateway transports
++#####
++
++aw_glorys_dir   = glorys_transport_dir(config)
++aw_glorys_dates = filter(date -> isfile(joinpath(aw_glorys_dir, "$date.jld2")), aw_date.(aw_chosen))
++@info "GLORYS: $(length(aw_glorys_dates)) of the $(length(aw_chosen)) days (those with GLORYS transports in $aw_glorys_dir)"
++
++if !isempty(aw_glorys_dates)
++    for (section, lons, lats) in transport_sections(Dict{String, Any}())
++        glorys_section, region, levels = glorys_section_grid(lons, lats, first(aw_glorys_dates))
++        sᵘ, sᵛ = section_faces(glorys_section, lons, lats)
++        for date in aw_glorys_dates
++            u, v, T, S = glorys_section_fields(glorys_section, region, levels, date)
++            aw_record!(aw_records, :glorys, date, aw_directed_sums(glorys_section, u, v, T, S, [(section, sᵘ, sᵛ)]))
++        end
++        @info "GLORYS: section $section done"
++    end
++end
++
++#####
++##### Tables and figure
++#####
++
++aw_sections = let present = unique(s for (_, s, _) in keys(aw_records))
++    vcat(filter(in(present), aw_path_order), sort(setdiff(present, aw_path_order)))
++end
++
++# Means over `dates` of a record: the volume, and the temperature and salinity weighted by the volume
++function aw_means(record, dates)
++    isnothing(record) && return (volume = NaN, temperature = NaN, salinity = NaN)
++    m = [d in dates for d in record.dates]
++    Q = record.volume[m]
++    weighted(x) = (ok = isfinite.(x); sum(Q[ok]) == 0 ? NaN : sum(Q[ok] .* x[ok]) / sum(Q[ok]))
++    return (volume = isempty(Q) ? NaN : sum(Q) / length(Q), temperature = weighted(record.temperature[m]),
++            salinity = weighted(record.salinity[m]))
++end
++
++aw_format(x, digits) = isfinite(x) ? @sprintf("%.*f", digits, x) : "–"
++aw_pair(m, g, digits) = aw_format(m, digits) * " / " * aw_format(g, digits)
++
++aw_common_dates = Set(aw_glorys_dates)
++aw_all_dates    = Set(aw_date.(aw_chosen))
++aw_months       = sort(unique(firstdayofmonth.(aw_date.(aw_chosen))))
++
++aw_table = IOBuffer()
++println(aw_table, "# Atlantic Water inflow: $experiment\n")
++println(aw_table, "Inflow is the positive direction of each section (into the Arctic, or north into the Nordic Seas). ",
++        "Temperature and salinity are transport-weighted. Model every $aw_every days from $(first(aw_date.(aw_chosen))) ",
++        "to $(last(aw_date.(aw_chosen))); GLORYS on $(length(aw_glorys_dates)) of those days. Offline, from daily means.\n")
++
++for (title, dates, with_glorys) in (("Model / GLORYS, over the $(length(aw_common_dates)) days with both", aw_common_dates, true),
++                                    ("Model, over all $(length(aw_all_dates)) days", aw_all_dates, false))
++    (with_glorys && isempty(dates)) && continue
++    println(aw_table, "## $title\n")
++    println(aw_table, "| Section | inflow (Sv) | inflow T (°C) | inflow S | outflow (Sv) | outflow T (°C) | outflow S |")
++    println(aw_table, "|---|---|---|---|---|---|---|")
++    for section in aw_sections
++        cells = String[]
++        for direction in (:inflow, :outflow)
++            m = aw_means(get(aw_records, (:model, section, direction), nothing), dates)
++            g = aw_means(get(aw_records, (:glorys, section, direction), nothing), dates)
++            if with_glorys
++                push!(cells, aw_pair(m.volume, g.volume, 2), aw_pair(m.temperature, g.temperature, 2),
++                      aw_pair(m.salinity, g.salinity, 2))
++            else
++                push!(cells, aw_format(m.volume, 2), aw_format(m.temperature, 2), aw_format(m.salinity, 2))
++            end
++        end
++        println(aw_table, "| $section | ", join(cells, " | "), " |")
++    end
++    println(aw_table)
++end
++
++println(aw_table, "## Inflow temperature by month (°C), model / GLORYS\n")
++println(aw_table, "| Section | ", join(Dates.format.(aw_months, "yyyy-mm"), " | "), " |")
++println(aw_table, "|---|", repeat("---|", length(aw_months)))
++for section in aw_sections
++    cells = map(aw_months) do aw_month
++        in_month = Set(d for d in aw_all_dates if firstdayofmonth(d) == aw_month)
++        m = aw_means(get(aw_records, (:model, section, :inflow), nothing), in_month)
++        g = aw_means(get(aw_records, (:glorys, section, :inflow), nothing), in_month)
++        aw_pair(m.temperature, g.temperature, 2)
++    end
++    println(aw_table, "| $section | ", join(cells, " | "), " |")
++end
++
++aw_table_file = joinpath(output_dir, "atlantic_inflow.md")
++write(aw_table_file, take!(aw_table))
++print(read(aw_table_file, String))
++@info "Wrote $aw_table_file"
++
++aw_figure = Figure(size = (1350, 210 * length(aw_sections) + 60))
++Label(aw_figure[0, 1:3], "$experiment: inflow through each section (positive direction), model (red) and GLORYS (black)")
++aw_day(dates) = [Dates.value(d - Date(aw_start)) for d in dates]
++for (r, section) in enumerate(aw_sections)
++    for (c, (quantity, aw_unit)) in enumerate(((:volume, "Sv"), (:temperature, "°C"), (:salinity, "g/kg")))
++        ax = Axis(aw_figure[r, c]; ylabel = "$(replace(section, "_" => " "))\n$quantity ($aw_unit)",
++                  xlabel = r == length(aw_sections) ? "days since $(Date(aw_start))" : "")
++        model  = get(aw_records, (:model, section, :inflow), nothing)
++        glorys = get(aw_records, (:glorys, section, :inflow), nothing)
++        isnothing(model)  || lines!(ax, aw_day(model.dates), getfield(model, quantity); color = :red)
++        isnothing(glorys) || scatterlines!(ax, aw_day(glorys.dates), getfield(glorys, quantity); color = :black, markersize = 4)
++    end
++end
++aw_figure_file = joinpath(figure_dir, "atlantic_inflow.png")
++save(aw_figure_file, aw_figure)
++@info "Wrote $aw_figure_file"
+diff --git a/analysis/bathymetry_gridding.jl b/analysis/bathymetry_gridding.jl
+new file mode 100644
+index 0000000..0c24cc7
+--- /dev/null
++++ b/analysis/bathymetry_gridding.jl
+@@ -0,0 +1,442 @@
++# How the sea floor around Bering Strait comes out on each model grid, from GEBCO and from GLORYS's own deptho, against
++# the two datasets on their native grids. No simulation: only grids and bathymetry.
++#
++#   julia --project=. analysis/bathymetry_gridding.jl config.toml [--output-dir run folder]
++#                     [--grids 15:100,10:50,7.5:50,5:50,4:50] [--sources GEBCO2026,GLORYS] [--recompute]
++#
++# Questions:
++#   1. Does gridding put features where they are? Gridding GLORYS's deptho onto a model grid must give back GLORYS's
++#      coastline and channels (smoothed, deepened to the minimum depth); a shift of whole cells is a bug. The same for
++#      GEBCO. Tested by the registration table: the land/water mask of each gridded field against the native dataset
++#      sampled at the same cell centres, for index shifts of −3…3 cells in i and j; the best shift should be (0, 0).
++#   2. Is the bathymetry stored with a run (its arctic_ocean.jld2, in the --output-dir folder) the same as gridding it
++#      now, and are its cell coordinates the same? (A mismatch would shift every map and section an analysis draws.)
++#   3. How do the Bering, Anadyr and Shpanberg sections compare across grids and sources (wet width, area,
++#      ∫h^(3/2) dy, first and last wet point)?
++#
++# Each grid is built as setup.jl builds it (domain.jl's projection and extent, the config's depth, ConformalConicGrid,
++# halo 7) with the spacing and Nz given in --grids (spacing_km:Nz; Nz only matters for the regridding cache, whose key
++# includes it, and for the faces column: 15 km nz100, 10 km nz50/nz100 and 7.5 km nz50 are cached from the hindcasts).
++# Bathymetry as setup.jl: regrid_bathymetry (GEBCO2026) or glorys_bottom_height (GLORYS) with minimum_depth = 15,
++# interpolation_passes = 2, major_basins = 1 (keep in step with setup.jl). --recompute regrids GEBCO without the cache
++# (the cache is keyed on the grid, the settings and the GEBCO file, not on NumericalEarth's version), and leaves the
++# cache as it is. A grid not cached needs ~55 GB of memory and some minutes for GEBCO; GLORYS is always recomputed.
++#
++# Depths: "column" is the regridded sea floor at the nearest cell centre, every km along the section; "faces" is what
++# the model's transports pass through (transports.jl's section_faces, wet depths with the config's bottom cells,
++# scaled from the staircase to the section's length, as in bering_geometry.jl).
++#
++# Writes bathymetry_gridding.md to `output_dir`, bathymetry_gridding_maps.png and bathymetry_gridding_sections.png to
++# `figure_dir`. CPU only.
++
++include("../config.jl")
++include("../validation_config.jl")   # command_line_option
++include("../domain.jl")              # domain_x, domain_y, domain_projection, φ_south
++include("../transports.jl")          # unit_vector, dot3, section_faces
++include("../validation/glorys.jl")   # read_glorys
++isfile(joinpath(@__DIR__, "..", "glorys_bathymetry.jl")) ||
++    error("glorys_bathymetry.jl is not in this folder: run from a worktree that has it (main since #65)")
++include("../glorys_bathymetry.jl")   # glorys_bottom_height
++
++using NumericalEarth, Oceananigans
++using NumericalEarth.DataWrangling: GEBCO2026, Metadatum, metadata_path
++using NumericalEarth.DataWrangling.GLORYS: GLORYSStatic
++using Oceananigans.OrthogonalSphericalShellGrids: ConformalConicGrid
++using Oceananigans.Architectures: on_architecture
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Operators: Δyᶠᶜᶜ, Δxᶜᶠᶜ, Δzᶠᶜᶜ, Δzᶜᶠᶜ
++using Oceananigans.Grids: inactive_node
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
++using CairoMakie, Printf
++
++#####
++##### Settings
++#####
++
++const bgr_sections = [("bering_strait",    [-170.0, -167.8], [66.15, 65.60]),   # as bering_geometry.jl
++                      ("anadyr_strait",    [-172.5, -170.8], [64.60, 63.45]),
++                      ("shpanberg_strait", [-169.5, -163.5], [63.30, 63.00])]
++const bgr_map = (longitude = (-176.0, -160.0), latitude = (62.0, 69.5))
++const bgr_strait_point = (-168.8, 65.8)   # where the registration shift is converted to km east and north
++const bgr_radius = 6371.0e3
++const bgr_bathymetry_kw = (; minimum_depth = 15, interpolation_passes = 2, major_basins = 1)   # as setup.jl
++
++bgr_grid_specs = [(parse(Float64, first(split(s, ":"))), parse(Int, last(split(s, ":"))))
++                  for s in split(command_line_option("grids", "15:100,10:50,7.5:50,5:50,4:50"), ",")]
++bgr_sources = String.(split(command_line_option("sources", "GEBCO2026,GLORYS"), ","))
++all(in(("GEBCO2026", "GLORYS")), bgr_sources) || error("--sources: GEBCO2026 and/or GLORYS, not $bgr_sources")
++bgr_recompute = "--recompute" in ARGS
++bgr_depth = Float64(config["grid"]["depth"])
++bgr_bottom = get(config["grid"], "bottom", "partial") == "full" ? GridFittedBottom : PartialCellBottom
++bgr_label(spacing) = isinteger(spacing) ? @sprintf("%d km", spacing) : @sprintf("%.1f km", spacing)
++
++#####
++##### Helpers
++#####
++
++bgr_in_map(λ, φ) = bgr_map.longitude[1] ≤ λ ≤ bgr_map.longitude[2] && bgr_map.latitude[1] ≤ φ ≤ bgr_map.latitude[2]
++
++function bgr_nearest(v, x)
++    k = searchsortedfirst(v, x)
++    k == 1 && return 1
++    k > length(v) && return length(v)
++    return abs(v[k] - x) < abs(v[k-1] - x) ? k : k - 1
++end
++
++# Depth (m, positive, 0 on land) of a regular native dataset (; lon, lat, data) at its point nearest to (λ, φ)
++bgr_native_depth(native, λ, φ) = native.data[bgr_nearest(native.lon, λ), bgr_nearest(native.lat, φ)]
++
++# Points every `step` km along the great circles through the waypoints, and their distances from the first (km)
++function bgr_path(lons, lats; step = 1.0)
++    points, distances, total = Tuple{Float64, Float64}[], Float64[], 0.0
++    for s in 1:length(lons)-1
++        a, b = unit_vector(lons[s], lats[s]), unit_vector(lons[s+1], lats[s+1])
++        Ω = acos(clamp(dot3(a, b), -1, 1))
++        L = bgr_radius / 1e3 * Ω
++        n = max(1, ceil(Int, L / step))
++        for m in (s == 1 ? 0 : 1):n
++            t = m / n
++            p = (sin((1 - t) * Ω) .* a .+ sin(t * Ω) .* b) ./ sin(Ω)
++            push!(points, (atand(p[2], p[1]), asind(clamp(p[3], -1, 1))))
++            push!(distances, total + t * L)
++        end
++        total += L
++    end
++    return points, distances
++end
++
++# Wet width (km), ∫h dy (km²), ∫h^(3/2) dy (m^(3/2) km), mean depth (m), deepest (m), first and last wet point (km)
++function bgr_profile_measures(h, distances)
++    width, area, conductance = 0.0, 0.0, 0.0
++    for m in 1:length(h)-1
++        Δd = distances[m+1] - distances[m]
++        (h[m] > 0 && h[m+1] > 0) && (width += Δd)
++        area        += (h[m] + h[m+1]) / 2 * Δd / 1000
++        conductance += (h[m]^1.5 + h[m+1]^1.5) / 2 * Δd
++    end
++    wet = findall(>(0), h)
++    first_wet = isempty(wet) ? NaN : distances[first(wet)]
++    last_wet  = isempty(wet) ? NaN : distances[last(wet)]
++    return (; width, area, conductance, mean = width > 0 ? 1000 * area / width : 0.0, deepest = maximum(h), first_wet, last_wet)
++end
++
++# Cell-centre longitudes (−180…180) and latitudes of a grid, as (Nx, Ny) matrices
++function bgr_coordinates(grid)
++    Nx, Ny = size(grid, 1), size(grid, 2)
++    # λnode/φnode, not λnodes/φnodes: on an OrthogonalSphericalShellGrid the coordinate arrays carry two more halo
++    # points than the grid's halo, so λnodes(grid, Center(), Center(), Center()) gives cell (i-2, j-2)'s coordinates at
++    # (i, j) (found with this script's registration table, 8 Dec 2026: best shift (-2, -2) on every grid).
++    λ = [λnode(i, j, 1, grid, Center(), Center(), Center()) for i in 1:Nx, j in 1:Ny]
++    φ = [φnode(i, j, 1, grid, Center(), Center(), Center()) for i in 1:Nx, j in 1:Ny]
++    if ndims(λ) == 1
++        λ, φ = [λ[i] for i in 1:Nx, j in 1:Ny], [φ[j] for i in 1:Nx, j in 1:Ny]
++    end
++    return mod.(λ .+ 180, 360) .- 180, φ
++end
++
++# Depth at the nearest cell centre to each point (among cells near the points)
++function bgr_cell_depths(points, λ, φ, H)
++    λs, φs = first.(points), last.(points)
++    near = [I for I in CartesianIndices(λ)
++            if minimum(φs) - 1 ≤ φ[I] ≤ maximum(φs) + 1 && minimum(λs) - 3 ≤ λ[I] ≤ maximum(λs) + 3]
++    x = [unit_vector(λ[I], φ[I]) for I in near]
++    return [H[near[argmax([dot3(xᵢ, unit_vector(p...)) for xᵢ in x])]] for p in points]
++end
++
++# The faces a section crosses, with their wet depths (as bering_geometry.jl's bg_face_measures)
++function bgr_face_measures(grid, sᵘ, sᵛ, section_length)
++    Nz = size(grid, 3)
++    width, area, conductance, staircase = 0.0, 0.0, 0.0, 0.0
++    faces = vcat([(Tuple(I)..., :u) for I in findall(!=(0), sᵘ)], [(Tuple(I)..., :v) for I in findall(!=(0), sᵛ)])
++    for (i, j, kind) in faces
++        loc = kind == :u ? (Face(), Center(), Center()) : (Center(), Face(), Center())
++        Δ = kind == :u ? Δyᶠᶜᶜ(i, j, 1, grid) : Δxᶜᶠᶜ(i, j, 1, grid)
++        staircase += Δ / 1e3
++        wet = [k for k in 1:Nz if !inactive_node(i, j, k, grid, loc...)]
++        isempty(wet) && continue
++        h = sum(kind == :u ? Δzᶠᶜᶜ(i, j, k, grid) : Δzᶜᶠᶜ(i, j, k, grid) for k in wet)
++        width += Δ / 1e3
++        area += Δ * h / 1e6
++        conductance += h^1.5 * Δ / 1e3
++    end
++    f = staircase > 0 ? section_length / staircase : 1.0
++    return (; width = f * width, area = f * area, conductance = f * conductance)
++end
++
++# Registration of a gridded depth H on (λ, φ) against `reference(λ, φ)` over the map region: for index shifts
++# (di, dj) in −3…3, the fraction of cells whose land/water differs between H(i+di, j+dj) and the reference at (i, j),
++# and the mean |depth difference| where both are wet. Returns the table at (0, 0) and at the best shift.
++function bgr_registration(H, λ, φ, reference)
++    Nx, Ny = size(H)
++    window = [I for I in CartesianIndices(H) if bgr_in_map(λ[I], φ[I])]
++    R = [reference(λ[I], φ[I]) for I in window]
++    scores = Dict{Tuple{Int, Int}, Tuple{Float64, Float64}}()
++    for di in -3:3, dj in -3:3
++        mismatched, n, difference, nwet = 0, 0, 0.0, 0
++        for (I, r) in zip(window, R)
++            i, j = I[1] + di, I[2] + dj
++            (1 ≤ i ≤ Nx && 1 ≤ j ≤ Ny) || continue
++            h = H[i, j]
++            n += 1
++            mismatched += (h > 0) != (r > 0)
++            (h > 0 && r > 0) && (difference += abs(h - r); nwet += 1)
++        end
++        scores[(di, dj)] = (mismatched / max(n, 1), difference / max(nwet, 1))
++    end
++    best = argmin(s -> (scores[s][1], abs(s[1]) + abs(s[2])), collect(keys(scores)))   # ties: the smallest shift
++    return (; zero = scores[(0, 0)], best, at_best = scores[best], cells = length(window))
++end
++
++# A shift (di, dj) in km east and north near the strait: where the gridded features sit relative to the reference
++function bgr_shift_km(λ, φ, shift)
++    xs = unit_vector(bgr_strait_point...)
++    I = argmax([dot3(unit_vector(λ[I], φ[I]), xs) for I in CartesianIndices(λ)])
++    i, j = I[1], I[2]
++    i₂, j₂ = clamp(i + shift[1], 1, size(λ, 1)), clamp(j + shift[2], 1, size(λ, 2))
++    # H(i+di, j+dj) matches the reference at (i, j): the feature drawn at cell (i+di, j+dj) belongs at (i, j)
++    east  = (λ[i₂, j₂] - λ[i, j]) * 111.2 * cosd(φ[i, j])
++    north = (φ[i₂, j₂] - φ[i, j]) * 111.2
++    return east, north
++end
++
++#####
++##### Native datasets over the map region
++#####
++
++bgr_pad = 1.0
++bgr_glorys_raw = read_glorys(:depth, GLORYSStatic(), BoundingBox(longitude = bgr_map.longitude .+ (-bgr_pad, bgr_pad),
++                                                                 latitude  = bgr_map.latitude  .+ (-bgr_pad, bgr_pad)))
++bgr_glorys_data = ndims(bgr_glorys_raw.data) == 3 ? bgr_glorys_raw.data[:, :, 1] : bgr_glorys_raw.data
++bgr_glorys = (; lon = bgr_glorys_raw.lon, lat = bgr_glorys_raw.lat,
++                data = [isfinite(d) && d > 0 ? d : 0.0 for d in bgr_glorys_data])
++@info @sprintf("GLORYS deptho: %d × %d points (%.4f° × %.4f°)", length(bgr_glorys.lon), length(bgr_glorys.lat),
++               bgr_glorys.lon[2] - bgr_glorys.lon[1], bgr_glorys.lat[2] - bgr_glorys.lat[1])
++
++function bgr_read_gebco()
++    path = metadata_path(Metadatum(:bottom_height; dataset = GEBCO2026(), dir_kw...))
++    isfile(path) || error("GEBCO file not found at $path")
++    ds = Dataset(path)
++    lonname = haskey(ds, "lon") ? "lon" : "longitude"
++    latname = haskey(ds, "lat") ? "lat" : "latitude"
++    lon, lat = Float64.(ds[lonname][:]), Float64.(ds[latname][:])
++    is = findall(l -> bgr_map.longitude[1] - bgr_pad ≤ l ≤ bgr_map.longitude[2] + bgr_pad, lon)
++    js = findall(l -> bgr_map.latitude[1]  - bgr_pad ≤ l ≤ bgr_map.latitude[2]  + bgr_pad, lat)
++    var = ds["elevation"]
++    dimnames(var)[1] == lonname || error("unexpected dimensions $(dimnames(var)) in $path")
++    z = Float64.(var[first(is):last(is), first(js):last(js)])
++    close(ds)
++    @info @sprintf("GEBCO from %s: %d × %d points", path, length(is), length(js))
++    return (; lon = lon[is], lat = lat[js], data = max.(-z, 0.0))
++end
++bgr_gebco = bgr_read_gebco()
++bgr_native = Dict("GEBCO2026" => bgr_gebco, "GLORYS" => bgr_glorys)
++
++#####
++##### Grids and their bathymetry
++#####
++
++function bgr_underlying_grid(spacing_km, Nz)
++    z = ExponentialDiscretization(Nz, -bgr_depth, 0; scale = bgr_depth / 4, mutable = true)
++    (x₁, x₂), (y₁, y₂) = domain_x, domain_y
++    spacing = spacing_km * 1e3
++    return ConformalConicGrid(CPU(); size = (round(Int, (x₂ - x₁) / spacing), round(Int, (y₂ - y₁) / spacing), Nz),
++                              x = (x₁, x₂), y = (y₁, y₂), domain_projection..., z, halo = (7, 7, 7))
++end
++
++function bgr_bottom_height(grid, source)
++    source == "GLORYS" && return glorys_bottom_height(grid; bgr_bathymetry_kw...)
++    metadatum = Metadatum(:bottom_height; dataset = GEBCO2026(), dir_kw...)
++    return bgr_recompute ? regrid_bathymetry(grid, metadatum; bgr_bathymetry_kw..., cache = false) :
++                           regrid_bathymetry(grid, metadatum; bgr_bathymetry_kw...)
++end
++
++bgr_sections_paths = [(; section, lons, lats, points = bgr_path(lons, lats)[1], distances = bgr_path(lons, lats)[2])
++                      for (section, lons, lats) in bgr_sections]
++bgr_native_profiles = Dict(source => [[bgr_native_depth(bgr_native[source], p...) for p in s.points]
++                                      for s in bgr_sections_paths] for source in keys(bgr_native))
++
++bgr_results = []
++for (spacing, Nz) in bgr_grid_specs
++    underlying = bgr_underlying_grid(spacing, Nz)
++    λ, φ = bgr_coordinates(underlying)
++    for source in bgr_sources
++        @info "Gridding $source on the $(bgr_label(spacing)) grid ($(size(underlying, 1)) × $(size(underlying, 2)), Nz = $Nz)"
++        z_bottom = bgr_bottom_height(underlying, source)
++        H = max.(-Array(interior(z_bottom, :, :, 1)), 0.0)
++        ib_grid = ImmersedBoundaryGrid(underlying, bgr_bottom(Array(interior(z_bottom, :, :, 1))))
++        sections = map(bgr_sections_paths) do s
++            depths = bgr_cell_depths(s.points, λ, φ, H)
++            sᵘ, sᵛ = section_faces(ib_grid, s.lons, s.lats)
++            (; s.section, depths, column = bgr_profile_measures(depths, s.distances),
++               faces = bgr_face_measures(ib_grid, sᵘ, sᵛ, last(s.distances)))
++        end
++        registration = bgr_registration(H, λ, φ, (l, p) -> bgr_native_depth(bgr_native[source], l, p))
++        push!(bgr_results, (; spacing, Nz, source, size = (size(underlying, 1), size(underlying, 2)), λ, φ, H,
++                              sections, registration, shift_km = bgr_shift_km(λ, φ, registration.best)))
++        GC.gc()
++    end
++end
++
++#####
++##### The run's stored grid (if --output-dir has one)
++#####
++
++function bgr_check_run()
++    isfile(ocean_output_file) || return nothing
++    run_grid = on_architecture(CPU(), FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid)
++    run_size = (size(run_grid, 1), size(run_grid, 2))
++    run_λ, run_φ = bgr_coordinates(run_grid.underlying_grid)
++    run_H = max.(-Array(run_grid.immersed_boundary.bottom_height[1:run_size[1], 1:run_size[2], 1]), 0.0)
++    run_source = get(config["grid"], "bathymetry", "GEBCO2026")
++    fresh = findfirst(r -> r.size == run_size && r.source == run_source, bgr_results)
++    if isnothing(fresh)
++        @warn "No grid in --grids has the run's size $run_size with $run_source: the run's grid is only registered against the native data"
++    end
++    coordinate_km = isnothing(fresh) ? NaN :
++        maximum(acos(clamp(dot3(unit_vector(run_λ[I], run_φ[I]), unit_vector(bgr_results[fresh].λ[I], bgr_results[fresh].φ[I])), -1, 1))
++                for I in CartesianIndices(run_λ)) * bgr_radius / 1e3
++    depth_difference = isnothing(fresh) ? NaN : maximum(abs.(run_H .- bgr_results[fresh].H))
++    cells_differing = isnothing(fresh) ? -1 : count(abs.(run_H .- bgr_results[fresh].H) .> 0.01)
++    registration = bgr_registration(run_H, run_λ, run_φ, (l, p) -> bgr_native_depth(bgr_native[run_source], l, p))
++    profiles = [bgr_cell_depths(s.points, run_λ, run_φ, run_H) for s in bgr_sections_paths]
++    return (; size = run_size, source = run_source, fresh, coordinate_km, depth_difference, cells_differing,
++              registration, shift_km = bgr_shift_km(run_λ, run_φ, registration.best), profiles)
++end
++bgr_run = bgr_check_run()
++
++#####
++##### Report
++#####
++
++bgr_report = IOBuffer()
++println(bgr_report, "# Gridding the sea floor around Bering Strait: model grids, GEBCO and GLORYS\n")
++println(bgr_report, "Config $(basename(config_file)) (depth $(bgr_depth) m, $(nameof(bgr_bottom)) for the faces); ",
++        "bathymetry settings $(bgr_bathymetry_kw)$(bgr_recompute ? "; GEBCO regridded without the cache" : "").\n")
++
++println(bgr_report, "## 1. Registration: does gridding put the coast where the dataset has it?\n")
++println(bgr_report, "Land/water of each gridded field against the native dataset at the same cell centres, over ",
++        "$(bgr_map.longitude)°E × $(bgr_map.latitude)°N. Best shift (di, dj) should be (0, 0); the shift in km says where ",
++        "the gridded features sit relative to the dataset near $(bgr_strait_point).\n")
++println(bgr_report, "| Grid | source | cells | land/water mismatch at (0, 0) | best shift | mismatch there | features sit (km east, north) | mean |Δh| wet, (0, 0) / best (m) |")
++println(bgr_report, "|---|---|---|---|---|---|---|---|")
++for r in bgr_results
++    g = r.registration
++    println(bgr_report, @sprintf("| %s (%d × %d, nz%d) | %s | %d | %.3f | (%d, %d) | %.3f | %+.0f, %+.0f | %.1f / %.1f |",
++                                 bgr_label(r.spacing), r.size..., r.Nz, r.source, g.cells, g.zero[1], g.best..., g.at_best[1],
++                                 r.shift_km..., g.zero[2], g.at_best[2]))
++end
++
++if !isnothing(bgr_run)
++    println(bgr_report, "\n## 2. The run's stored grid ($(experiment), $(bgr_run.size[1]) × $(bgr_run.size[2]), $(bgr_run.source))\n")
++    g = bgr_run.registration
++    if isnothing(bgr_run.fresh)
++        println(bgr_report, "- No freshly gridded field of the same size and source to compare with.")
++    else
++        println(bgr_report, @sprintf("- Cell centres, run file against the grid built now: largest distance %.3f km.", bgr_run.coordinate_km))
++        println(bgr_report, @sprintf("- Sea floor, run file against gridding now: largest |difference| %.2f m; %d cells differ by more than 1 cm (the run file holds the immersed boundary's bottom: partial cells adjusted, the sea floor cut at the grid's depth).",
++                                     bgr_run.depth_difference, bgr_run.cells_differing))
++    end
++    println(bgr_report, @sprintf("- Registration against native %s: mismatch %.3f at (0, 0); best shift (%d, %d), mismatch %.3f; features sit %+.0f km east, %+.0f km north.",
++                                 bgr_run.source, g.zero[1], g.best..., g.at_best[1], bgr_run.shift_km...))
++else
++    println(bgr_report, "\n## 2. The run's stored grid\n\nNo $(ocean_output_file): pass --output-dir with a run folder to check it.")
++end
++
++println(bgr_report, "\n## 3. Sections\n")
++println(bgr_report, "Column: nearest cell centre every km. Faces: what the transports pass through (staircase-scaled). ",
++        "Ratio: ∫h^(3/2) dy (faces) over native GLORYS's; under quadratic drag, the transport ratio at the same head and Cd.\n")
++for (n, s) in enumerate(bgr_sections_paths)
++    println(bgr_report, "### $(s.section) ($(@sprintf("%.0f", last(s.distances))) km)\n")
++    println(bgr_report, "| | wet width (km) | ∫h dy (km²) | ∫h^(3/2) dy | mean (m) | deepest (m) | first wet (km) | last wet (km) | faces: width, ∫h dy, ∫h^(3/2) dy | faces / GLORYS ∫h^(3/2) |")
++    println(bgr_report, "|---|---|---|---|---|---|---|---|---|---|")
++    glorys_conductance = bgr_profile_measures(bgr_native_profiles["GLORYS"][n], s.distances).conductance
++    for source in ("GEBCO2026", "GLORYS")
++        m = bgr_profile_measures(bgr_native_profiles[source][n], s.distances)
++        println(bgr_report, @sprintf("| native %s | %.0f | %.2f | %.0f | %.1f | %.0f | %.0f | %.0f | | |", source,
++                                     m.width, m.area, m.conductance, m.mean, m.deepest, m.first_wet, m.last_wet))
++    end
++    for r in bgr_results
++        m, f = r.sections[n].column, r.sections[n].faces
++        println(bgr_report, @sprintf("| %s nz%d, %s | %.0f | %.2f | %.0f | %.1f | %.0f | %.0f | %.0f | %.0f, %.2f, %.0f | %.2f |",
++                                     bgr_label(r.spacing), r.Nz, r.source, m.width, m.area, m.conductance, m.mean, m.deepest,
++                                     m.first_wet, m.last_wet, f.width, f.area, f.conductance, f.conductance / glorys_conductance))
++    end
++    if !isnothing(bgr_run)
++        m = bgr_profile_measures(bgr_run.profiles[n], s.distances)
++        println(bgr_report, @sprintf("| run file (%s) | %.0f | %.2f | %.0f | %.1f | %.0f | %.0f | %.0f | | |", experiment,
++                                     m.width, m.area, m.conductance, m.mean, m.deepest, m.first_wet, m.last_wet))
++    end
++    println(bgr_report)
++end
++bgr_report_file = joinpath(output_dir, "bathymetry_gridding.md")
++write(bgr_report_file, take!(bgr_report))
++print(read(bgr_report_file, String))
++
++#####
++##### Figures
++#####
++
++bgr_colorrange = (0, 80)
++bgr_colors = Makie.wong_colors()
++bgr_wet(native) = Float64.(native.data .> 0)
++
++# Maps: one row per source; native dataset first, then each grid; the native coastline in red on every panel
++function bgr_map_panel!(ax, r)
++    rows = findall(j -> any(i -> bgr_in_map(r.λ[i, j], r.φ[i, j]), axes(r.λ, 1)), axes(r.λ, 2))
++    cols = findall(i -> any(j -> bgr_in_map(r.λ[i, j], r.φ[i, j]), rows), axes(r.λ, 1))
++    is, js = max(1, minimum(cols) - 3):min(size(r.λ, 1), maximum(cols) + 3), max(1, minimum(rows) - 3):min(size(r.λ, 2), maximum(rows) + 3)
++    mλ = [l > 0 ? l - 360 : l for l in r.λ[is, js]]
++    mH = [h > 0 ? h : NaN for h in r.H[is, js]]
++    surface!(ax, mλ, r.φ[is, js], zeros(size(mH)); color = mH, colormap = :deep, colorrange = bgr_colorrange,
++             shading = NoShading, nan_color = :tan)
++end
++
++bgr_ncols = 1 + length(bgr_grid_specs)
++bgr_maps = Figure(size = (330 * bgr_ncols + 120, 330 * length(bgr_sources) + 80))
++Label(bgr_maps[0, 1:bgr_ncols], "Sea floor around Bering Strait on each grid; red: the source's own coastline (native)"; fontsize = 16)
++for (row, source) in enumerate(bgr_sources)
++    native = bgr_native[source]
++    thin = source == "GEBCO2026" ? 4 : 1   # GEBCO's 15″ thinned for the map (not for the numbers)
++    for col in 1:bgr_ncols
++        panel_title = col == 1 ? "$source native" : "$source on $(bgr_label(bgr_grid_specs[col-1][1]))"
++        ax = Axis(bgr_maps[row, col]; title = panel_title, aspect = 1 / cosd(65), limits = (bgr_map.longitude, bgr_map.latitude),
++                  xticklabelsize = 9, yticklabelsize = 9)
++        if col == 1
++            heatmap!(ax, native.lon[1:thin:end], native.lat[1:thin:end],
++                     [d > 0 ? d : NaN for d in native.data[1:thin:end, 1:thin:end]];
++                     colormap = :deep, colorrange = bgr_colorrange, nan_color = :tan)
++        else
++            r = bgr_results[findfirst(r -> r.spacing == bgr_grid_specs[col-1][1] && r.source == source, bgr_results)]
++            bgr_map_panel!(ax, r)
++        end
++        contour!(ax, native.lon, native.lat, bgr_wet(native); levels = [0.5], color = :red, linewidth = 0.8)
++        for s in bgr_sections
++            lines!(ax, s[2], s[3]; color = :orange, linewidth = 1.5)
++        end
++    end
++end
++Colorbar(bgr_maps[1:length(bgr_sources), bgr_ncols + 1]; colormap = :deep, limits = bgr_colorrange, label = "depth (m)",
++         highclip = :black)
++bgr_maps_file = joinpath(figure_dir, "bathymetry_gridding_maps.png")
++save(bgr_maps_file, bgr_maps)
++
++# Sections: one row per section, one column per source; native GEBCO (grey) and GLORYS (black dashed) on every panel
++bgr_profiles = Figure(size = (650 * length(bgr_sources), 300 * length(bgr_sections) + 60))
++Label(bgr_profiles[0, 1:length(bgr_sources)], "Depth along the sections: gridded (colours) against native GEBCO (grey) and GLORYS (black dashed)"; fontsize = 16)
++for (n, s) in enumerate(bgr_sections_paths), (c, source) in enumerate(bgr_sources)
++    ax = Axis(bgr_profiles[n, c]; title = "$(s.section): $source on the model grids", xlabel = "distance along the section (km)",
++              ylabel = "depth (m)", yreversed = true)
++    lines!(ax, s.distances, bgr_native_profiles["GEBCO2026"][n]; color = (:grey, 0.7), linewidth = 1, label = "GEBCO native")
++    lines!(ax, s.distances, bgr_native_profiles["GLORYS"][n]; color = :black, linestyle = :dash, label = "GLORYS native")
++    for (k, r) in enumerate(filter(r -> r.source == source, bgr_results))
++        lines!(ax, s.distances, r.sections[n].depths; color = bgr_colors[mod1(k, length(bgr_colors))], linewidth = 1.5,
++               label = bgr_label(r.spacing))
++    end
++    if !isnothing(bgr_run) && bgr_run.source == source
++        lines!(ax, s.distances, bgr_run.profiles[n]; color = :red, linestyle = :dot, linewidth = 2, label = "run file")
++    end
++    n == 1 && axislegend(ax; position = :rb, labelsize = 9, framevisible = false)
++end
++bgr_profiles_file = joinpath(figure_dir, "bathymetry_gridding_sections.png")
++save(bgr_profiles_file, bgr_profiles)
++@info "Wrote $bgr_report_file, $bgr_maps_file and $bgr_profiles_file"
+diff --git a/analysis/channel_ice.jl b/analysis/channel_ice.jl
+new file mode 100644
+index 0000000..043421e
+--- /dev/null
++++ b/analysis/channel_ice.jl
+@@ -0,0 +1,310 @@
++# Sea ice in the Archipelago's channels and Davis Strait: does the autumn drop in the throughflow line up with freeze-up?
++# Model against GLORYS, day by day, in a box around each channel:
++#
++#   concentration   area-weighted mean of ℵ over the box's ocean cells
++#   thickness       Σ A ℵ h / Σ A ℵ: the mean thickness of the ice (as diagnostics/sea_ice.jl; h as GLORYS's sithick)
++#   ice speed       mean |uᵢ| over the cells with ℵ > extent_threshold (validation.toml), and the share of their area
++#                   where the daily-mean ice speed is below 1 cm/s (nearly stationary ice: a landfast proxy)
++#   ocean velocity  the surface ocean velocity along the channel (positive into the Arctic, as the transports)
++#   ice stress      the stress of the ice on the ocean along the channel, ℵ ρ₀ C_D |uᵢ − uₒ| (uᵢ − uₒ), area-weighted
++#                   mean over the box (positive into the Arctic: a positive stress opposes the outflow)
++#
++#   julia --project=. analysis/channel_ice.jl config.toml [--every 5] [--from yyyy-mm-dd] [--to yyyy-mm-dd] [--output-dir run folder]
++#
++# The stress is not saved by the model: it is computed here for both, from daily means, with the same formula, the run's
++# ice–ocean drag coefficient ([sea_ice] ice_ocean_drag_coefficient, else 5.5e-3, panarctic.jl's default) and reference
++# density (of the online transports, else 1020 kg/m³). From daily means it misses the variance within the day, so it is
++# smaller than the model's own stress; the comparison of model and GLORYS is like for like. GLORYS (LIM2, C_D = 5e-3)
++# does not save it either.
++#
++# The model from its daily averages (arctic_ocean.jld2: top-level u, v; arctic_sea_ice.jld2: ℵ, h, uᵢ, vᵢ), velocities
++# turned to east and north with the grid's local directions. GLORYS: siconc, sithick, usi, vsi from its domain-wide
++# daily files, uo, vo (top level) from the small boxes around each section that the transports use (downloaded if
++# missing). Davis Strait's volume transport (model online, GLORYS's stored transports) is shown with them.
++#
++# Writes channel_ice_<from>_<to>.md and .png to `output_dir` and `figure_dir`. CPU only.
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../domain.jl")              # φ_south: GLORYS's domain-wide files
++include("../transports.jl")
++include("../validation/glorys.jl")
++
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Operators: Azᶜᶜᶜ
++using CairoMakie, Dates, JLD2, Printf
++
++# Channels: the section (first and last waypoint; positive into the Arctic is to the right walking along it, as in
++# transports.jl and analysis/archipelago.jl) and the box (longitude, latitude ranges) over which the ice is averaged,
++# inside the box GLORYS's velocities are read from (the section's waypoints ± 1°)
++const chi_davis = section_waypoints()["davis_strait"]
++const chi_channels = [
++    (name = "nares_strait",    lons = [-62.0, -72.0], lats = [80.6, 80.3], box = ((-73.0, -61.0), (79.9, 81.3))),  # Kennedy Channel, Hall Basin
++    (name = "lancaster_sound", lons = [-88.0, -88.0], lats = [75.3, 73.0], box = ((-89.0, -87.0), (73.6, 74.8))),  # between Devon and Baffin
++    (name = "davis_strait",    lons = Float64.(chi_davis["lon"]), lats = Float64.(chi_davis["lat"]),
++     box = ((minimum(chi_davis["lon"]) - 1.0, maximum(chi_davis["lon"]) + 1.0),
++            (minimum(chi_davis["lat"]) - 0.75, maximum(chi_davis["lat"]) + 0.75)))]
++
++# The unit normal (east, north) of a section, positive into the Arctic: to the right of the chord first → last waypoint
++function chi_normal(lons, lats)
++    te = (mod(lons[end] - lons[1] + 180, 360) - 180) * cosd((lats[1] + lats[end]) / 2)
++    tn = lats[end] - lats[1]
++    L  = hypot(te, tn)
++    return (tn / L, -te / L)
++end
++
++chi_in_box(λ, φ, box) = box[1][1] ≤ λ ≤ box[1][2] && box[2][1] ≤ φ ≤ box[2][2]
++
++chi_threshold = Float64(validation["sea_ice"]["extent_threshold"])
++chi_slow      = 0.01   # m/s: nearly stationary ice
++
++# The statistics of one channel box on one day; all arguments are vectors over the box's ocean cells
++function chi_statistics(area, ℵ, h, uᵢ, vᵢ, uₒ, vₒ, n̂; ρ₀, C_D)
++    number(x) = isfinite(x) ? Float64(x) : 0.0
++    c  = clamp.(number.(ℵ), 0, 1)
++    hᵢ = max.(number.(h), 0)
++    ue, vn = number.(uᵢ), number.(vᵢ)            # ice velocity, east and north
++    oe, on = number.(uₒ), number.(vₒ)            # ocean surface velocity
++    Δe, Δn = ue .- oe, vn .- on
++    τ = ρ₀ * C_D .* c .* hypot.(Δe, Δn) .* (Δe .* n̂[1] .+ Δn .* n̂[2])   # on the ocean, along the normal
++    ice   = c .> chi_threshold
++    speed = hypot.(ue, vn)
++    A, Aice = sum(area), sum(area[ice]; init = 0.0)
++    return (concentration = sum(area .* c) / A,
++            thickness     = sum(area .* c) > 0 ? sum(area .* c .* hᵢ) / sum(area .* c) : NaN,
++            ice_speed     = Aice > 0 ? sum(area[ice] .* speed[ice]) / Aice : NaN,
++            stationary    = Aice > 0 ? sum(area[ice] .* (speed[ice] .< chi_slow)) / Aice : NaN,
++            ocean_velocity = sum(area .* (oe .* n̂[1] .+ on .* n̂[2])) / A,
++            stress        = sum(area .* τ) / A)
++end
++const chi_quantities = [("concentration", "concentration", "", 1, 2), ("thickness", "ice thickness", "m", 1, 2),
++                        ("ice_speed", "ice speed", "cm/s", 100, 1), ("stationary", "stationary ice share", "", 1, 2),
++                        ("ocean_velocity", "surface velocity into the Arctic", "cm/s", 100, 1),
++                        ("stress", "ice stress into the Arctic", "mN/m²", 1000, 1)]
++
++#####
++##### The model
++#####
++
++chi_every = parse(Int, command_line_option("every", "5"))
++chi_start = DateTime(config["time"]["start_date"])
++chi_from  = Date(command_line_option("from", string(Date(config["time"]["start_date"]))))
++chi_to    = Date(command_line_option("to", string(Date(DateTime(config["time"]["end_date"]) - Millisecond(1)))))
++
++chi_C_D = Float64(get(get(config, "sea_ice", Dict()), "ice_ocean_drag_coefficient", 5.5e-3))
++chi_ρ₀  = isfile(transport_output_file) ?
++          jldopen(f -> haskey(f, "metadata/reference_density") ? Float64(f["metadata/reference_density"]) : 1020.0,
++                  transport_output_file) : 1020.0
++
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file")
++chi_saved = Dict(name => FieldTimeSeries(ocean_output_file, name; backend = OnDisk()) for name in ("u", "v"))
++chi_grid  = chi_saved["u"].grid
++chi_times = chi_saved["u"].times
++chi_Nx, chi_Ny = size(chi_grid, 1), size(chi_grid, 2)
++
++chi_underlying = chi_grid.underlying_grid
++# Cell centres by λnode/φnode, not λnodes/φnodes: on an OrthogonalSphericalShellGrid λnodes(grid, C, C, C)[i, j] is
++# cell (i-2, j-2) (coordinate arrays with halo H+2, sliced with H; found 8 Dec 2026, patch 230).
++using Oceananigans.Grids: λnode, φnode   # not exported by Oceananigans
++chi_λ = [λnode(i, j, 1, chi_underlying, Center(), Center(), Center()) for i in 1:size(chi_underlying, 1), j in 1:size(chi_underlying, 2)]
++chi_φ = [φnode(i, j, 1, chi_underlying, Center(), Center(), Center()) for i in 1:size(chi_underlying, 1), j in 1:size(chi_underlying, 2)]
++if ndims(chi_λ) == 1   # a latitude-longitude grid
++    chi_λ, chi_φ = [chi_λ[i] for i in 1:chi_Nx, j in 1:chi_Ny], [chi_φ[j] for i in 1:chi_Nx, j in 1:chi_Ny]
++end
++chi_λ = mod.(chi_λ .+ 180, 360) .- 180
++chi_H = max.(-Array(chi_grid.immersed_boundary.bottom_height[1:chi_Nx, 1:chi_Ny, 1]), 0.0)
++chi_A = [Azᶜᶜᶜ(i, j, 1, chi_underlying) for i in 1:chi_Nx, j in 1:chi_Ny]
++
++# The grid's x and y directions at each cell centre, as (east, north) unit vectors, from the neighbouring centres
++function chi_direction(i₋, j₋, i₊, j₊, i, j)
++    e = (mod(chi_λ[i₊, j₊] - chi_λ[i₋, j₋] + 180, 360) - 180) * cosd(chi_φ[i, j])
++    n = chi_φ[i₊, j₊] - chi_φ[i₋, j₋]
++    L = hypot(e, n)
++    return (e / L, n / L)
++end
++chi_x̂ = [chi_direction(max(i - 1, 1), j, min(i + 1, chi_Nx), j, i, j) for i in 1:chi_Nx, j in 1:chi_Ny]
++chi_ŷ = [chi_direction(i, max(j - 1, 1), i, min(j + 1, chi_Ny), i, j) for i in 1:chi_Nx, j in 1:chi_Ny]
++
++# A saved field without halos, at the cell centres: centre fields as they are; face fields (dim 1: x, 2: y) the mean
++# of the cell's two faces (the face beyond the last cell taken from the other side if the array has none: periodic)
++function chi_centres(a, dim = 0)
++    a = ndims(a) == 3 ? a[:, :, end] : a
++    hx, hy = (size(a, 1) - chi_Nx) ÷ 2, (size(a, 2) - chi_Ny) ÷ 2
++    is, js = hx+1:hx+chi_Nx, hy+1:hy+chi_Ny
++    dim == 0 && return Float64.(a[is, js])
++    first_faces = Float64.(a[is, js])
++    next_is, next_js = dim == 1 ? (is .+ 1, js) : (is, js .+ 1)
++    next_faces = (last(next_is) ≤ size(a, 1) && last(next_js) ≤ size(a, 2)) ? Float64.(a[next_is, next_js]) :
++                 circshift(first_faces, dim == 1 ? (-1, 0) : (0, -1))
++    return (first_faces .+ next_faces) ./ 2
++end
++
++# Grid-relative (u, v) at the centres to east and north
++chi_east(u, v)  = [u[I] * chi_x̂[I][1] + v[I] * chi_ŷ[I][1] for I in CartesianIndices(u)]
++chi_north(u, v) = [u[I] * chi_x̂[I][2] + v[I] * chi_ŷ[I][2] for I in CartesianIndices(u)]
++
++chi_window = Millisecond(round(Int, config["output"]["average_hours"] * 3600_000))
++chi_date(t) = Date(chi_start + Millisecond(round(Int, 1000 * t)) - chi_window)
++chi_ocean_days = Dict(chi_date(chi_times[n]) => n for n in findall(>(0), chi_times))
++
++# The sea ice's averages by date
++chi_ice_keys = jldopen(sea_ice_output_file) do file
++    iterations = filter(!=("serialized"), keys(file["timeseries/t"]))
++    Dict(chi_date(Float64(file["timeseries/t/$k"])) => k for k in iterations if file["timeseries/t/$k"] > 0)
++end
++
++chi_model_dates = sort([d for d in keys(chi_ocean_days) if haskey(chi_ice_keys, d) && chi_from ≤ d ≤ chi_to])
++isempty(chi_model_dates) && error("No daily average of $experiment with ocean and sea ice between $chi_from and $chi_to")
++chi_model_dates = chi_model_dates[1:chi_every:end]
++
++chi_model_cells = Dict(c.name => findall(I -> chi_H[I] > 0 && chi_in_box(chi_λ[I], chi_φ[I], c.box),
++                                         CartesianIndices(chi_H)) for c in chi_channels)
++for c in chi_channels
++    isempty(chi_model_cells[c.name]) && error("The box of $(c.name) has no ocean cell on the model grid")
++end
++
++chi_series = Dict{Tuple{String, String, String}, Vector{Float64}}()   # (source, channel, quantity) => values
++chi_dates  = Dict("model" => chi_model_dates, "GLORYS" => Date[])
++chi_push!(source, channel, stats) = foreach(q -> push!(get!(chi_series, (source, channel, String(q)), Float64[]), stats[q]),
++                                            keys(stats))
++
++jldopen(sea_ice_output_file) do file
++    for (k, date) in enumerate(chi_model_dates)
++        n, key = chi_ocean_days[date], chi_ice_keys[date]
++        u = chi_centres(Array(interior(chi_saved["u"][n])), 1)
++        v = chi_centres(Array(interior(chi_saved["v"][n])), 2)
++        uᵢ = chi_centres(file["timeseries/uᵢ/$key"], 1)
++        vᵢ = chi_centres(file["timeseries/vᵢ/$key"], 2)
++        ℵ, h = chi_centres(file["timeseries/ℵ/$key"]), chi_centres(file["timeseries/h/$key"])
++        oe, on = chi_east(u, v), chi_north(u, v)
++        ie, in_ = chi_east(uᵢ, vᵢ), chi_north(uᵢ, vᵢ)
++        for c in chi_channels
++            cells = chi_model_cells[c.name]
++            chi_push!("model", c.name, chi_statistics(chi_A[cells], ℵ[cells], h[cells], ie[cells], in_[cells],
++                                                      oe[cells], on[cells], chi_normal(c.lons, c.lats);
++                                                      ρ₀ = chi_ρ₀, C_D = chi_C_D))
++        end
++        k % 20 == 0 && @info @sprintf("Model: %d / %d days (%s)", k, length(chi_model_dates), date)
++    end
++end
++
++#####
++##### GLORYS on the same days
++#####
++
++chi_domain = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++
++# Indices of `values` in `coordinates` (both GLORYS's points)
++chi_match(values, coordinates) = [argmin(abs.(coordinates .- x)) for x in values]
++
++for date in chi_model_dates
++    try
++        ice = Dict(name => read_glorys(name, GLORYSDaily(), chi_domain; date)
++                   for name in (:sea_ice_concentration, :sea_ice_thickness, :sea_ice_u_velocity, :sea_ice_v_velocity))
++        results = map(chi_channels) do c
++            region = BoundingBox(longitude = (minimum(c.lons) - 1, maximum(c.lons) + 1),
++                                 latitude  = (minimum(c.lats) - 1, maximum(c.lats) + 1))
++            uo = read_glorys(:u_velocity, GLORYSDaily(), region; date)
++            vo = read_glorys(:v_velocity, GLORYSDaily(), region; date)
++            is, js = chi_match(uo.lon, ice[:sea_ice_concentration].lon), chi_match(uo.lat, ice[:sea_ice_concentration].lat)
++            cells = [I for I in CartesianIndices((length(uo.lon), length(uo.lat)))
++                     if isfinite(uo.data[I, 1]) && chi_in_box(uo.lon[I[1]], uo.lat[I[2]], c.box)]
++            isempty(cells) && error("The box of $(c.name) has no ocean cell in GLORYS")
++            pick(name) = [ice[name].data[is[I[1]], js[I[2]]] for I in cells]
++            area = [cosd(uo.lat[I[2]]) for I in cells]
++            chi_statistics(area, pick(:sea_ice_concentration), pick(:sea_ice_thickness),
++                           pick(:sea_ice_u_velocity), pick(:sea_ice_v_velocity),
++                           [uo.data[I, 1] for I in cells], [vo.data[I, 1] for I in cells], chi_normal(c.lons, c.lats);
++                           ρ₀ = chi_ρ₀, C_D = chi_C_D)
++        end
++        push!(chi_dates["GLORYS"], date)
++        foreach((c, stats) -> chi_push!("GLORYS", c.name, stats), chi_channels, results)
++    catch error_
++        error_ isa InterruptException && rethrow()
++        @warn "GLORYS on $date: left out" exception = error_
++    end
++    length(chi_dates["GLORYS"]) % 10 == 0 && @info "GLORYS: $(length(chi_dates["GLORYS"])) days ($date)"
++end
++
++# Davis Strait's volume transport: the model's online daily means and GLORYS's stored transports
++chi_davis_model = nothing
++if isfile(transport_output_file)
++    chi_davis_model = jldopen(transport_output_file) do f
++        haskey(f["timeseries"], "davis_strait_volume") || return nothing
++        iterations = filter(!=("serialized"), keys(f["timeseries/t"]))
++        Dict(chi_date(Float64(f["timeseries/t/$k"])) => Float64(only(f["timeseries/davis_strait_volume/$k"]))
++             for k in iterations if f["timeseries/t/$k"] > 0)
++    end
++end
++chi_davis_glorys = read_glorys_transports(config, chi_from:Day(1):chi_to)
++
++#####
++##### Tables and figure
++#####
++
++chi_format(x, places) = isfinite(x) ? @sprintf("%.*f", places, x) : "–"
++function chi_mean(source, channel, quantity, month)
++    haskey(chi_series, (source, channel, quantity)) || return NaN
++    found = [x for (d, x) in zip(chi_dates[source], chi_series[(source, channel, quantity)])
++             if firstdayofmonth(d) == month && isfinite(x)]
++    return isempty(found) ? NaN : sum(found) / length(found)
++end
++chi_months = sort(unique(firstdayofmonth.(chi_model_dates)))
++chi_monthly(series_, month) = (found = [x for (d, x) in series_ if firstdayofmonth(d) == month && isfinite(x)];
++                              isempty(found) ? NaN : sum(found) / length(found))
++
++chi_table = IOBuffer()
++println(chi_table, "# Sea ice in the channels: $experiment\n")
++println(chi_table, "Model every $chi_every days from $(first(chi_model_dates)) to $(last(chi_model_dates)); GLORYS on ",
++        "$(length(chi_dates["GLORYS"])) of those days. Monthly means, model / GLORYS. Velocities and stresses positive into ",
++        "the Arctic (a positive ice stress opposes the outflow). Stress from daily means with C_D = $chi_C_D, ",
++        "ρ₀ = $chi_ρ₀ kg/m³ for both. Ice speed over the cells with ℵ > $chi_threshold; stationary: the share of that ",
++        "area with daily-mean ice speed below $(round(Int, 100chi_slow)) cm/s.\n")
++for c in chi_channels
++    println(chi_table, "## $(c.name), box $(c.box[1])°E, $(c.box[2])°N ($(length(chi_model_cells[c.name])) model cells)\n")
++    println(chi_table, "| | ", join(Dates.format.(chi_months, "yyyy-mm"), " | "), " |")
++    println(chi_table, "|---|", repeat("---|", length(chi_months)))
++    for (q, label, unit, scale, places) in chi_quantities
++        cells = [chi_format(scale * chi_mean("model", c.name, q, m), places) * " / " *
++                 chi_format(scale * chi_mean("GLORYS", c.name, q, m), places) for m in chi_months]
++        println(chi_table, "| $label", isempty(unit) ? "" : " ($unit)", " | ", join(cells, " | "), " |")
++    end
++    if c.name == "davis_strait"
++        model_values  = isnothing(chi_davis_model) ? Pair{Date, Float64}[] : collect(chi_davis_model)
++        glorys_values = isnothing(chi_davis_glorys) || !haskey(chi_davis_glorys.transports, "davis_strait_volume") ?
++                        Pair{Date, Float64}[] : collect(zip(chi_davis_glorys.dates, chi_davis_glorys.transports["davis_strait_volume"]))
++        cells = [chi_format(chi_monthly(model_values, m), 2) * " / " * chi_format(chi_monthly(glorys_values, m), 2)
++                 for m in chi_months]
++        println(chi_table, "| volume transport, every day (Sv) | ", join(cells, " | "), " |")
++    end
++    println(chi_table)
++end
++
++chi_name = "channel_ice_$(chi_from)_$(chi_to)"
++chi_table_file = joinpath(output_dir, "$chi_name.md")
++write(chi_table_file, take!(chi_table))
++print(read(chi_table_file, String))
++@info "Wrote $chi_table_file"
++
++chi_figure = Figure(size = (1500, 1650))
++Label(chi_figure[0, 1:3], "$experiment: sea ice in the channels, model (red) and GLORYS (black)")
++chi_day(dates) = [Dates.value(d - Date(chi_start)) for d in dates]
++chi_davis_axis = Axis(chi_figure[1, 1:3]; title = "Davis Strait volume transport (into the Arctic)", ylabel = "Sv")
++if !isnothing(chi_davis_model)
++    days_ = sort([d for d in keys(chi_davis_model) if chi_from ≤ d ≤ chi_to])
++    lines!(chi_davis_axis, chi_day(days_), [chi_davis_model[d] for d in days_]; color = :red)
++end
++if !isnothing(chi_davis_glorys) && haskey(chi_davis_glorys.transports, "davis_strait_volume")
++    lines!(chi_davis_axis, chi_day(chi_davis_glorys.dates), chi_davis_glorys.transports["davis_strait_volume"]; color = :black)
++end
++for (col, c) in enumerate(chi_channels), (row, (q, label, unit, scale, _)) in enumerate(chi_quantities)
++    ax = Axis(chi_figure[row + 1, col]; title = row == 1 ? c.name : "", ylabel = col == 1 ? (isempty(unit) ? label : "$label ($unit)") : "",
++              xlabel = row == length(chi_quantities) ? "days since $(Date(chi_start))" : "")
++    q in ("ocean_velocity", "stress") && hlines!(ax, 0; color = :grey, linewidth = 0.5)
++    for (source, color) in (("model", :red), ("GLORYS", :black))
++        haskey(chi_series, (source, c.name, q)) && lines!(ax, chi_day(chi_dates[source]), scale .* chi_series[(source, c.name, q)]; color)
++    end
++end
++chi_figure_file = joinpath(figure_dir, "$chi_name.png")
++save(chi_figure_file, chi_figure)
++@info "Wrote $chi_figure_file"
+diff --git a/test/README.md b/test/README.md
+index 574d16e..221752d 100644
+--- a/test/README.md
++++ b/test/README.md
+@@ -28,7 +28,7 @@ PANARCTIC_TESTS=unit,model julia +1.13 --project=. test/runtests.jl   # some gro
+ | `unit` | `unit.jl`, and the validation datasets' diagnostics that need no run |
+ | `model` | the main run (`ci`: 2 days, 12-hour averages), offline transports |
+ | `variant` | `ci_variant` (the same 2 days, daily averages, the other options), offline transports |
+-| `validation` | `compare_with_validation.jl` for `ci`; `--output-dir`; GLORYS's domain-wide files (`download_glorys.jl`); the gateway analyses (`bering_head.jl`, `bering_geometry.jl`, `fram_section.jl`, `arctic_budget.jl`); `circulation_maps.jl` |
++| `validation` | `compare_with_validation.jl` for `ci`; `--output-dir`; GLORYS's domain-wide files (`download_glorys.jl`); the gateway analyses (`bering_head.jl`, `bering_geometry.jl`, `fram_section.jl`, `arctic_budget.jl`); `circulation_maps.jl`; `archipelago.jl`, `atlantic_inflow.jl`, `bathymetry_gridding.jl` |
+ | `validation_runs` | `compare_with_validation.jl` for `ci` and `ci_variant` together |
+ | `figures` | the plotting scripts, on `ci` |
+ | `restart` | `ci`'s restart (`ci_restart`); last, as it appends to `ci`'s output |
+diff --git a/test/runtests.jl b/test/runtests.jl
+index e9590d2..ca1d5fc 100644
+--- a/test/runtests.jl
++++ b/test/runtests.jl
+@@ -218,6 +218,17 @@ in_process = ("PANARCTIC_IN_PROCESS" => "true",)   # compare_with_validation.jl:
+         end
+         @test isfile(joinpath(figures("ci"), "arctic_budget_$days.png"))
+     end
++    @testset "Archipelago, Atlantic inflow, sea-floor gridding" begin
++        @test julia("analysis/archipelago.jl", config("ci"))
++        @test isfile(joinpath(output("ci"), "archipelago.md")) && isfile(joinpath(figures("ci"), "archipelago.png"))
++        @test julia("analysis/atlantic_inflow.jl", config("ci"))
++        @test isfile(joinpath(output("ci"), "atlantic_inflow.md")) && isfile(joinpath(figures("ci"), "atlantic_inflow.png"))
++        # One coarse grid and GLORYS's sea floor only (the synthetic data have no GEBCO)
++        @test julia("analysis/bathymetry_gridding.jl", config("ci"), "--grids", "100:10", "--sources", "GLORYS")
++        @test isfile(joinpath(output("ci"), "bathymetry_gridding.md"))
++        @test isfile(joinpath(figures("ci"), "bathymetry_gridding_maps.png"))
++        # channel_ice.jl needs the channels open on the grid (Nares, Lancaster: ≲ 15 km); not run at 100 km
++    end
+ end
+ 
+ "validation_runs" in groups && @testset "Validation of two runs together" begin
+-- 
+2.43.0
+
