@@ -1,0 +1,408 @@
+From 55641ae10c6a2ff3a729c6177d6ebbd969188c89 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 10:06:04 -0500
+Subject: [PATCH] 283: ice volume budget by region from the daily means
+ (transport across region edges, thermodynamics as the rest)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+analysis/sea_ice_regional_budget.jl (per run, sea_ice_budget_<set>.jld2 and .md, check against
+sea_ice_volume_budget.csv), diagnostics/sea_ice_transport.jl, plotting/sea_ice_budget.jl (several runs, GLORYS ΔV).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/sea_ice_regional_budget.jl | 183 ++++++++++++++++++++++++++++
+ diagnostics/sea_ice_transport.jl    |  87 +++++++++++++
+ plotting/sea_ice_budget.jl          |  95 +++++++++++++++
+ 3 files changed, 365 insertions(+)
+ create mode 100644 analysis/sea_ice_regional_budget.jl
+ create mode 100644 diagnostics/sea_ice_transport.jl
+ create mode 100644 plotting/sea_ice_budget.jl
+
+diff --git a/analysis/sea_ice_regional_budget.jl b/analysis/sea_ice_regional_budget.jl
+new file mode 100644
+index 0000000..a8112f6
+--- /dev/null
++++ b/analysis/sea_ice_regional_budget.jl
+@@ -0,0 +1,183 @@
++# A run's ice volume budget by region, from its saved daily means: for each region of each region set of validation.toml
++# (e.g. _pan, _tsar), the change of the ice volume, the volume carried in across the region's edges, and the rest, the
++# thermodynamic term (diagnostics/sea_ice_transport.jl). Tells export of ice from growth and melt, e.g. in the Amerasian
++# Basin in October.
++#
++#   julia --project=. analysis/sea_ice_regional_budget.jl [config.toml]
++#
++# Reads arctic_sea_ice.jld2 (h, ℵ, uᵢ, vᵢ) and the grid saved with arctic_ocean.jld2 from `output_dir`, and writes:
++#   sea_ice_budget_<set>.jld2 (diagnostics folder, as sea_ice_<set>.jld2), cumulative from the first daily mean, m³,
++#       (region, average): volume, delta_volume, transport_in (upwind), transport_in_centred, thermodynamics
++#       (= delta_volume − transport_in), with "dates" (each average's start) and "times"
++#   sea_ice_budget_<set>.md (figure folder): by month and over the run, per region: ΔV, transport in (upwind and
++#       centred), thermodynamics, km³
++# The values are at the middle of the averages; the transport between two of them is the mean of their two fluxes.
++#
++# Check against the run's own budget (sea_ice_volume_budget.csv, if [output] sea_ice_budget = true): the domain's volume
++# from the daily means against the budget's at the middle of each day (they differ because the mean of hℵ is not the
++# product of the means of h and ℵ), and the domain's thermodynamic term over the same span. The transports cancel in the
++# sum over the regions, so this checks the volumes, not the transport across each region's edges: the upwind–centred
++# difference is the measure of that.
++#
++# Runs on the CPU, after the run (any length; daily averages expected).
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../diagnostics/sea_ice.jl")
++include("../diagnostics/sea_ice_transport.jl")
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Dates, JLD2, Printf
++
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: run panarctic.jl $config_file first")
++
++sea_ice_budget_grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++Nx, Ny = size(sea_ice_budget_grid)[1:2]
++sea_ice_budget_area  = cell_areas(sea_ice_budget_grid)
++sea_ice_budget_faces_ = sea_ice_budget_faces(sea_ice_budget_grid)
++sea_ice_budget_sets  = [region_masks(sea_ice_budget_grid; set) for set in region_set_names(validation)]
++sea_ice_budget_index = [region_index(sea_ice_budget_grid, regions) for regions in sea_ice_budget_sets]
++
++# The saved averages: their iterations (keys) and times (s, the end of each window; model time 0 is 00:00 on start_date)
++sea_ice_budget_iterations, sea_ice_budget_times = jldopen(sea_ice_output_file) do file
++    keys_ = sort(filter(!=("serialized"), keys(file["timeseries/t"])), by = s -> parse(Int, s))
++    keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
++end
++sea_ice_budget_averages = findall(>(0), sea_ice_budget_times)
++length(sea_ice_budget_averages) ≥ 2 || error("Fewer than two averages in $sea_ice_output_file")
++sea_ice_budget_window_s = config["output"]["average_hours"] * 3600.0
++sea_ice_budget_middles  = sea_ice_budget_times[sea_ice_budget_averages] .- sea_ice_budget_window_s / 2   # s
++sea_ice_budget_start    = DateTime(config["time"]["start_date"])
++sea_ice_budget_moment(s) = sea_ice_budget_start + Millisecond(round(Int, 1000 * s))
++sea_ice_budget_dates    = sea_ice_budget_moment.(sea_ice_budget_middles .- sea_ice_budget_window_s / 2)   # starts
++
++# ## Every average: volume and flux into each region, and the domain's volume
++
++sea_ice_budget_T = length(sea_ice_budget_averages)
++sea_ice_budget_R = [length(regions.codes) for regions in sea_ice_budget_sets]
++sea_ice_budget_V  = [zeros(R, sea_ice_budget_T) for R in sea_ice_budget_R]   # m³
++sea_ice_budget_Fu = [zeros(R, sea_ice_budget_T) for R in sea_ice_budget_R]   # m³/s, upwind
++sea_ice_budget_Fc = [zeros(R, sea_ice_budget_T) for R in sea_ice_budget_R]   # m³/s, centred
++sea_ice_budget_domain = zeros(sea_ice_budget_T)
++
++jldopen(sea_ice_output_file) do file
++    saved(name, n) = file["timeseries/$name/$(sea_ice_budget_iterations[n])"]
++    for (t, n) in enumerate(sea_ice_budget_averages)
++        q = sea_ice_volume_per_area(saved_centres(saved("ℵ", n), Nx, Ny), saved_centres(saved("h", n), Nx, Ny))
++        u = sea_ice_saved_faces(saved("uᵢ", n), Nx, Ny, 1)
++        v = sea_ice_saved_faces(saved("vᵢ", n), Nx, Ny, 2)
++        sea_ice_budget_domain[t] = sum(sea_ice_budget_area .* q)
++        for (s, regions) in enumerate(sea_ice_budget_sets)
++            for (r, code) in enumerate(regions.codes)
++                sea_ice_budget_V[s][r, t] = sum(sea_ice_budget_area[regions.masks[code]] .* q[regions.masks[code]];
++                                                init = 0.0)
++            end
++            up, centred = sea_ice_region_inflow(q, u, v, sea_ice_budget_faces_, sea_ice_budget_index[s],
++                                                sea_ice_budget_R[s])
++            sea_ice_budget_Fu[s][:, t] .= up
++            sea_ice_budget_Fc[s][:, t] .= centred
++        end
++    end
++end
++@info @sprintf("Ice budget by region from %d averages, %s to %s", sea_ice_budget_T, Date(first(sea_ice_budget_dates)),
++               Date(sea_ice_budget_moment(last(sea_ice_budget_middles) + sea_ice_budget_window_s / 2)))
++
++# Cumulative from the first average: the flux between two averages is the mean of theirs (trapezoids)
++function sea_ice_budget_cumulative(F)
++    C = zeros(size(F))
++    for t in 2:size(F, 2)
++        C[:, t] .= C[:, t-1] .+ (F[:, t-1] .+ F[:, t]) ./ 2 .* (sea_ice_budget_middles[t] - sea_ice_budget_middles[t-1])
++    end
++    return C
++end
++
++sea_ice_budget_results = map(eachindex(sea_ice_budget_sets)) do s
++    V = sea_ice_budget_V[s]
++    ΔV = V .- V[:, 1]
++    transport, transport_c = sea_ice_budget_cumulative(sea_ice_budget_Fu[s]), sea_ice_budget_cumulative(sea_ice_budget_Fc[s])
++    [(; volume = V[:, t], delta_volume = ΔV[:, t], transport_in = transport[:, t], transport_in_centred = transport_c[:, t],
++        thermodynamics = ΔV[:, t] .- transport[:, t]) for t in 1:sea_ice_budget_T]
++end
++
++# ## Check against the run's own budget (whole domain)
++
++function sea_ice_budget_check()
++    csv = joinpath(output_dir, "sea_ice_volume_budget.csv")
++    isfile(csv) || return @info "No $csv ([output] sea_ice_budget = false): no check against the run's budget"
++    rows = Dict{Float64, Vector{Float64}}()   # one row per day (a restarted run may repeat some)
++    for line in eachline(csv)
++        (startswith(line, "#") || startswith(line, "time_days")) && continue
++        x = parse.(Float64, split(line, ","))
++        haskey(rows, x[1]) || (rows[x[1]] = x)
++    end
++    days = sort(collect(keys(rows)))
++    V0 = rows[first(days)][2] - rows[first(days)][3]   # the volume at the start of the segment (km³)
++    t_ = [0.0; days]
++    volume_ = [V0; [rows[d][2] for d in days]]
++    thermo_ = [0.0; [rows[d][4] + rows[d][5] for d in days]]   # thermodynamics + open boundaries, km³
++    at(x, day) = (k = searchsortedlast(t_, day); k ≥ length(t_) ? (day == last(t_) ? x[end] : NaN) :
++                  x[k] + (x[k+1] - x[k]) * (day - t_[k]) / (t_[k+1] - t_[k]))
++    middle_days = sea_ice_budget_middles ./ 86400
++    budget_volume = [at(volume_, d) for d in middle_days]
++    kept = findall(isfinite, budget_volume)
++    isempty(kept) && return @warn "The run's budget does not cover the averages: no check"
++    difference = sea_ice_budget_domain[kept] ./ 1e9 .- budget_volume[kept]
++    @info @sprintf("Check, whole domain: volume of the daily means − the budget's at mid-day: %+.1f km³ at the first, %+.1f at the last, largest |%.1f| (volume %.0f km³)",
++                   first(difference), last(difference), maximum(abs, difference), last(budget_volume[kept]))
++    a, b = first(kept), last(kept)
++    @info @sprintf("Check, whole domain, days %.1f–%.1f: ΔV of the daily means %+.1f km³; the budget's thermodynamics + boundary %+.1f km³ (its residual is not in it)",
++                   middle_days[a], middle_days[b], (sea_ice_budget_domain[b] - sea_ice_budget_domain[a]) / 1e9,
++                   at(thermo_, middle_days[b]) - at(thermo_, middle_days[a]))
++    for (s, regions) in enumerate(sea_ice_budget_sets)
++        in_regions = sum(sea_ice_budget_results[s][b].thermodynamics .- sea_ice_budget_results[s][a].thermodynamics)
++        @info @sprintf("Check, %s: thermodynamics summed over the regions %+.1f km³, of the domain's %+.1f (the rest is outside every region)",
++                       regions.set, in_regions / 1e9, (sea_ice_budget_domain[b] - sea_ice_budget_domain[a]) / 1e9)
++    end
++end
++sea_ice_budget_check()
++
++# ## Files and tables
++
++sea_ice_budget_file(set) = joinpath(run_diagnostics_dir, "sea_ice_budget_$(lowercase(set)).jld2")
++
++# The averages that end each month (and the last), for the table
++sea_ice_budget_month(t) = (d = sea_ice_budget_moment(sea_ice_budget_middles[t]); Date(year(d), month(d)))
++sea_ice_budget_ends = [t for t in 1:sea_ice_budget_T if t == sea_ice_budget_T || sea_ice_budget_month(t + 1) != sea_ice_budget_month(t)]
++
++for (s, regions) in enumerate(sea_ice_budget_sets)
++    results = sea_ice_budget_results[s]
++    save_diagnostics(sea_ice_budget_file(regions.set), results, regions, sea_ice_budget_grid;
++                     dates = sea_ice_budget_dates, times = sea_ice_budget_times[sea_ice_budget_averages],
++                     average_hours = config["output"]["average_hours"])
++
++    io = IOBuffer()
++    println(io, "# Ice volume budget by region: $experiment, $(regions.set) regions\n")
++    println(io, "km³, between the middles of the daily means. ΔV = transport in + thermodynamics; transport across the ",
++            "region's edges from the daily means, upwind (centred in brackets); thermodynamics = ΔV − transport (upwind).\n")
++    spans = [(1, first(sea_ice_budget_ends))]
++    for k in 2:length(sea_ice_budget_ends)
++        push!(spans, (sea_ice_budget_ends[k-1], sea_ice_budget_ends[k]))
++    end
++    length(spans) > 1 && push!(spans, (1, sea_ice_budget_T))
++    for (a, b) in spans
++        label = (a, b) == (1, sea_ice_budget_T) && length(spans) > 1 ? "Whole run" : Dates.format(sea_ice_budget_month(b), "yyyy-mm")
++        @printf(io, "## %s (%s to %s)\n\n", label, Date(sea_ice_budget_moment(sea_ice_budget_middles[a])),
++                Date(sea_ice_budget_moment(sea_ice_budget_middles[b])))
++        println(io, "| Region | Volume at the end | ΔV | Transport in | Thermodynamics |")
++        println(io, "|---|---|---|---|---|")
++        for (r, code) in enumerate(regions.codes)
++            maximum(results[t].volume[r] for t in a:b) > 0 || continue
++            change_of(q) = (getfield(results[b], q)[r] - getfield(results[a], q)[r]) / 1e9
++            @printf(io, "| %s %s | %.0f | %+.0f | %+.0f (%+.0f) | %+.0f |\n", code, regions.names[r],
++                    results[b].volume[r] / 1e9, change_of(:delta_volume), change_of(:transport_in), change_of(:transport_in_centred),
++                    change_of(:thermodynamics))
++        end
++        println(io)
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figure_dir, "sea_ice_budget_$(lowercase(regions.set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+diff --git a/diagnostics/sea_ice_transport.jl b/diagnostics/sea_ice_transport.jl
+new file mode 100644
+index 0000000..e62c5fb
+--- /dev/null
++++ b/diagnostics/sea_ice_transport.jl
+@@ -0,0 +1,87 @@
++# Ice volume carried across the edges of the regions of regions.jl, from the model's saved daily means of h, ℵ, uᵢ, vᵢ
++# (analysis/sea_ice_regional_budget.jl). With the change of each region's volume, the rest is the thermodynamic term:
++#
++#   ΔV(region) = transport in across its edges + thermodynamics (growth − melt, and anything else that is not transport)
++#
++# The volume flux through a face between two ocean columns is u Δℓ (hℵ), u the ice velocity normal to the face (the
++# grid's own directions; the faces of the saved velocities), Δℓ the face's length and hℵ the ice volume per unit area of
++# the column upstream ("upwind") or the mean of the two columns ("centred"). Only faces between two columns are used:
++# faces on the bathymetry carry nothing, and the domain's edges are not between two regions (the run's own budget,
++# sea_ice_volume_budget.csv, has the transport through the open sides; it was 0 in the Sep–Oct 2005 runs).
++#
++# From daily means, the flux misses the part carried by the variations within a day (the covariance of u and hℵ, e.g.
++# inertial oscillations at the ice edge); the remapping of the model is upwind-like. The upwind and centred fluxes bound
++# what the choice of the face value does.
++
++@isdefined(region_index) || include("diagnostic_files.jl")
++
++using Oceananigans.Grids: immersed_peripheral_node, immersed_inactive_node
++using Oceananigans.Operators: Δyᶠᶜᶜ, Δxᶜᶠᶜ
++
++@inline sea_ice_open_face(i, j, k, grid, ℓx, ℓy, ℓz) =
++    !immersed_peripheral_node(i, j, k, grid, ℓx, ℓy, ℓz) & !immersed_inactive_node(i, j, k, grid, ℓx, ℓy, ℓz)
++
++"""
++    sea_ice_budget_faces(grid)
++
++The lengths (m) of the faces between neighbouring columns of `grid`, at the surface, 0 where a face is closed:
++`Δy[i-1, j]` for the x-face between columns (i-1, j) and (i, j), i = 2:Nx; `Δx[i, j-1]` for the y-face between (i, j-1)
++and (i, j), j = 2:Ny.
++"""
++function sea_ice_budget_faces(grid)
++    grid = on_architecture(CPU(), grid)
++    Nx, Ny, Nz = size(grid)
++    Δy = [sea_ice_open_face(i, j, Nz, grid, Face(), Center(), Center()) ? Δyᶠᶜᶜ(i, j, Nz, grid) : 0.0
++          for i in 2:Nx, j in 1:Ny]
++    Δx = [sea_ice_open_face(i, j, Nz, grid, Center(), Face(), Center()) ? Δxᶜᶠᶜ(i, j, Nz, grid) : 0.0
++          for i in 1:Nx, j in 2:Ny]
++    return (; Δy = Float64.(Δy), Δx = Float64.(Δx))
++end
++
++# The faces of a saved face field (u on x-faces: dim = 1, (Nx+1) × Ny; v on y-faces: dim = 2, Nx × (Ny+1)), with or
++# without halos; not-a-number → 0
++function sea_ice_saved_faces(a, Nx, Ny, dim)
++    a = ndims(a) == 3 ? a[:, :, 1] : a
++    hx, hy = (size(a, 1) - Nx) ÷ 2, (size(a, 2) - Ny) ÷ 2
++    Fx, Fy = dim == 1 ? (Nx + 1, Ny) : (Nx, Ny + 1)
++    (size(a, 1) ≥ hx + Fx && size(a, 2) ≥ hy + Fy) ||
++        error("A saved ice velocity of size $(size(a)) does not have the $Fx × $Fy faces of a $Nx × $Ny grid")
++    f = Float64.(a[hx+1:hx+Fx, hy+1:hy+Fy])
++    f[.!isfinite.(f)] .= 0
++    return f
++end
++
++# The ice volume per unit area hℵ (m) of each column: ℵ clamped to [0, 1], h ≥ 0, not-a-number → 0 (as sea_ice_statistics)
++function sea_ice_volume_per_area(ℵ, h)
++    number(x) = isfinite(x) ? Float64(x) : 0.0
++    return clamp.(number.(ℵ), 0, 1) .* max.(number.(h), 0)
++end
++
++"""
++    sea_ice_region_inflow(q, u, v, faces, region, R)
++
++The ice volume carried into each of the `R` regions across its edges (m³/s), upwind and centred: `q` = hℵ at the
++columns (Nx × Ny), `u`, `v` the ice velocity on the faces (sea_ice_saved_faces), `faces` from sea_ice_budget_faces,
++`region` the region index of each column (region_index; 0 outside every region).
++"""
++function sea_ice_region_inflow(q, u, v, faces, region, R)
++    Nx, Ny = size(q)
++    upwind, centred = zeros(R + 1), zeros(R + 1)   # index 1: outside every region
++    function across!(a, b, flow, qa, qb)            # `flow` (m²/s) from column a into column b
++        F  = flow * (flow > 0 ? qa : qb)
++        Fc = flow * (qa + qb) / 2
++        upwind[b+1]  += F;  upwind[a+1]  -= F
++        centred[b+1] += Fc; centred[a+1] -= Fc
++    end
++    for j in 1:Ny, i in 2:Nx
++        a, b = region[i-1, j], region[i, j]
++        (a == b || faces.Δy[i-1, j] == 0) && continue
++        across!(a, b, u[i, j] * faces.Δy[i-1, j], q[i-1, j], q[i, j])
++    end
++    for j in 2:Ny, i in 1:Nx
++        a, b = region[i, j-1], region[i, j]
++        (a == b || faces.Δx[i, j-1] == 0) && continue
++        across!(a, b, v[i, j] * faces.Δx[i, j-1], q[i, j-1], q[i, j])
++    end
++    return upwind[2:end], centred[2:end]
++end
+diff --git a/plotting/sea_ice_budget.jl b/plotting/sea_ice_budget.jl
+new file mode 100644
+index 0000000..f68b615
+--- /dev/null
++++ b/plotting/sea_ice_budget.jl
+@@ -0,0 +1,95 @@
++# One or more runs' ice volume budget by region (sea_ice_budget_<set>.jld2, from analysis/sea_ice_regional_budget.jl),
++# with GLORYS's change of volume (analysis/validation_diagnostics.jl GLORYS), one panel per region with ice, for each
++# region set of validation.toml. Cumulative from each run's first daily mean, km³:
++#   thermodynamics (solid)   ΔV − transport in: growth − melt
++#   transport in (dashed)    across the region's edges, from the daily means (upwind)
++#   ΔV (dotted)              the run's change of volume; GLORYS's (black) includes its assimilation increments
++# Writes sea_ice_budget_<set>.png to `figure_dir` (for several runs, compare_<experiment>_<experiment>...), and
++# sea_ice_budget_runs_<set>.md: each run's terms over the span common to all runs, by region.
++#
++#   julia --project=. plotting/sea_ice_budget.jl config_a.toml [config_b.toml ...]   (--colors as in runs.jl)
++
++include("runs.jl")
++include("date_ticks.jl")
++
++using Printf
++
++for set in region_set_names(validation)
++    runs = read_runs("sea_ice_budget", set)
++    first_run = first(runs)
++    all(r.regions_codes == first_run.regions_codes for r in runs) ||
++        error("The runs' ice budgets ($set) were computed with different regions")
++    codes, region_names = first_run.regions_codes, first_run.regions_names
++
++    start = minimum(r.start for r in runs)   # the time axis: days since the earliest start
++    day_axis(dates) = Dates.value.(dates .- start) ./ 86400_000
++    spans = run_spans(runs)
++    first_day, last_day = minimum(first.(spans)), maximum(last.(spans))
++    middles(d) = d.dates .+ d.window / 2
++
++    # GLORYS's volume on its days within the runs' span, its change from the first of them
++    glorys_days = filter(p -> first_day ≤ DateTime(only(p.dates)) < last_day,
++                         something(read_dataset("GLORYS", "sea_ice", set), []))
++    glorys = isempty(glorys_days) ? nothing :
++             (; dates = [DateTime(only(p.dates)) for p in glorys_days],
++                volume = stack(p.volume[:, 1] for p in glorys_days))
++    isnothing(glorys) && @warn "No GLORYS sea ice ($set) for the runs' days: analysis/validation_diagnostics.jl GLORYS --run <config>"
++
++    shown = filter(r -> any(maximum(d.volume[r, :]; init = 0.0) > 0 for d in runs), eachindex(codes))
++    isempty(shown) && (@warn "No sea ice in any region of $set"; continue)
++    n = length(shown)
++
++    fig = Figure(size = figure_size(n) .+ (0, 90), figure_padding = date_figure_padding)
++    first_ax = nothing
++    for (p, r) in enumerate(shown)
++        ax = Axis(panel(fig, p, n); title = "$(codes[r])  $(region_names[r])",
++                  date_axis(start, day_axis(first_day), day_axis(last_day))...)
++        hlines!(ax, 0; color = :gray70, linewidth = 0.5)
++        for (k, d) in enumerate(runs)
++            t = day_axis(middles(d))
++            lines!(ax, t, d.thermodynamics[r, :] ./ 1e9; color = run_colors[k],
++                   label = length(runs) == 1 ? "model" : d.experiment)
++            lines!(ax, t, d.transport_in[r, :] ./ 1e9; color = run_colors[k], linestyle = :dash)
++            lines!(ax, t, d.delta_volume[r, :] ./ 1e9; color = run_colors[k], linestyle = :dot, linewidth = 1)
++        end
++        if !isnothing(glorys)
++            g = glorys.volume[r, :]
++            scatterlines!(ax, day_axis(glorys.dates .+ Hour(12)), (g .- first(g)) ./ 1e9; color = :black, markersize = 5,
++                          label = "GLORYS ΔV")
++        end
++        p == 1 && (first_ax = ax)
++    end
++    legend_below!(fig, first_ax, cld(n, columns(n)))
++    heading!(fig, "Ice volume budget by region (km³, cumulative)",
++             "$title · $set regions · solid: thermodynamics (ΔV − transport) · dashed: transport in across the edges · " *
++             "dotted: ΔV")
++    file = joinpath(figures, "sea_ice_budget_$(lowercase(set)).png")
++    save(file, fig)
++    @info "Wrote $file"
++
++    # ## Table: each run's terms between the first and last middle common to all runs
++    common_first = maximum(first(middles(d)) for d in runs)
++    common_last  = minimum(last(middles(d)) for d in runs)
++    io = IOBuffer()
++    println(io, "# Ice volume budget by region: $title, $set regions\n")
++    println(io, "km³, $(Date(common_first)) to $(Date(common_last)) (middles of the daily means). ΔV / transport in ",
++            "(upwind; centred) / thermodynamics.\n")
++    println(io, "| Region | ", join(experiments, " | "), " |")
++    println(io, "|---|", repeat("---|", length(runs)))
++    for r in shown
++        cells = map(runs) do d
++            a = findfirst(==(common_first), middles(d))
++            b = findfirst(==(common_last), middles(d))
++            (isnothing(a) || isnothing(b)) && return "—"
++            change_of(q) = (getfield(d, q)[r, b] - getfield(d, q)[r, a]) / 1e9
++            @sprintf("%+.0f / %+.0f (%+.0f) / %+.0f", change_of(:delta_volume), change_of(:transport_in),
++                     change_of(:transport_in_centred), change_of(:thermodynamics))
++        end
++        println(io, "| $(codes[r]) $(region_names[r]) | ", join(cells, " | "), " |")
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figures, "sea_ice_budget_runs_$(lowercase(set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+-- 
+2.43.0
+
