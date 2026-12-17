@@ -90,6 +90,7 @@ Numbered in the order to apply, across repositories. Each was checked to apply w
 | 083 | PanArcticShenanigans | `fjp/test-061` (workflow, on top of 082) | after 082 | keep compiled code between runs: `panarctic.jl` includes the method overrides and `under_ice_coupling.jl` once per Julia process (`include_once`; redefining them invalidated the advection kernels at every run); `tools/runner.jl` reuses one job module for all its jobs |
 | 084 | PanArcticShenanigans | `fjp/distributed-gpus` (session script, not a patch: `include` it in a warm session) | — | split grid: own and halo copies of the exterior depth-mean normal velocity on the south side, its net-inflow shift factor and weight, and V[i, 1], for global columns 30–39; writes `session/<name>/exterior_<rank>.txt` |
 | 085 | PanArcticShenanigans | `fjp/distributed-gpus` (session script: `include` before a config request) | — | run-time override of NumericalEarth #938's `face_geometry` and `adjust_exterior_transport!`: the exterior net-inflow shift on the seam halo columns too (1 vs 2 GPUs differed with the volume control on); for #938 once it passes |
+| 086 | NumericalEarth | `fjp/net-inflow` (PR #938) | 042a2cf | the fix of 085 in the code: `face_geometry` over `connected_range` (seam halo columns included, 1:N on one rank) and Q, W summed over `interior`, so the exterior net-inflow shift reaches the halo copies (1 vs 2 GPUs: 2hY identical in T, S, η, h, ℵ). Then pin PanArcticShenanigans to the new commit and stop including 085 |
 
 ## Applying 001–006
 
