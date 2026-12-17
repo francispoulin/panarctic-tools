@@ -1,0 +1,35 @@
+From c9611e42bff709962f74e26036d44ebb047a22f7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 03:57:39 -0500
+Subject: [PATCH] 269: LIM2ConductionFactor: type the float-type argument
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+LIM2ConductionFactor(FT = Float64; ε) with an untyped FT replaced the default constructor
+LIM2ConductionFactor(ε), so the constructor called itself forever (the lim2g run and the smoke
+test stopped at startup).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ sea_ice_conduction_factor.jl | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/sea_ice_conduction_factor.jl b/sea_ice_conduction_factor.jl
+index ae2e320..e680f5e 100644
+--- a/sea_ice_conduction_factor.jl
++++ b/sea_ice_conduction_factor.jl
+@@ -25,7 +25,9 @@ struct LIM2ConductionFactor{FT}
+     ε :: FT   # m: below hₑ = e ε / 2, G = 1
+ end
+ 
+-LIM2ConductionFactor(FT = Float64; ε = 0.1) = LIM2ConductionFactor(convert(FT, ε))
++# FT::DataType: an untyped positional argument would replace the default constructor LIM2ConductionFactor(ε), and the
++# call below would recurse forever
++LIM2ConductionFactor(FT::DataType = Float64; ε = 0.1) = LIM2ConductionFactor(convert(FT, ε))
+ 
+ const LIM2ConductiveFlux = ConductiveFlux{<:Any, <:LIM2ConductionFactor}
+ 
+-- 
+2.43.0
+
