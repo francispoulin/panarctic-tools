@@ -1,0 +1,297 @@
+From 62240d439344beccde7b561cb2dfda11efa0ad2c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 11:09:22 -0500
+Subject: [PATCH] 284: GLORYS's ice volume budget by region (same transport
+ code, across the dateline), drawn with the runs'
+
+analysis/glorys_sea_ice_budget.jl (--run config or --from/--to): validation/glorys.jl glorys_sea_ice_budget!,
+<validation_dir>/GLORYS/sea_ice_budget/<set>/<day>.jld2 (volume, inflow, inflow_centred). sea_ice_transport.jl:
+faces across a periodic longitude seam. plotting/sea_ice_budget.jl: GLORYS's three terms in black and a GLORYS column
+in the table.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/glorys_sea_ice_budget.jl | 36 ++++++++++++++++
+ diagnostics/sea_ice_transport.jl  | 25 ++++++-----
+ plotting/sea_ice_budget.jl        | 51 ++++++++++++++++++++---
+ validation/glorys.jl              | 69 +++++++++++++++++++++++++++++++
+ 4 files changed, 164 insertions(+), 17 deletions(-)
+ create mode 100644 analysis/glorys_sea_ice_budget.jl
+
+diff --git a/analysis/glorys_sea_ice_budget.jl b/analysis/glorys_sea_ice_budget.jl
+new file mode 100644
+index 0000000..a6bbc5a
+--- /dev/null
++++ b/analysis/glorys_sea_ice_budget.jl
+@@ -0,0 +1,36 @@
++# GLORYS's ice volume budget by region, every day of a run (or --from up to, not including, --to): its volume and the
++# ice carried across each region's edges, from its daily means of siconc, sithick, usi, vsi, with the same code as the
++# model's (validation/glorys.jl glorys_sea_ice_budget!, diagnostics/sea_ice_transport.jl). Kept in
++# <validation_dir>/GLORYS/sea_ice_budget/<set>/<day>.jld2, shared by all runs; days already there are skipped.
++# plotting/sea_ice_budget.jl draws it with the runs' budgets (analysis/sea_ice_regional_budget.jl).
++#
++#   julia --project=. analysis/glorys_sea_ice_budget.jl --run config.toml
++#   julia --project=. analysis/glorys_sea_ice_budget.jl --from 2005-09-01 --to 2005-11-01
++#
++# Downloads what is missing: four 2-D daily files per day over the analyses' domain-wide box (43°N to the pole), small.
++# Needs the GLORYS 3-D file of the first day for its grid (there after analysis/validation_diagnostics.jl GLORYS --run).
++# No GPU.
++
++include("../validation_config.jl")
++
++using Dates
++
++include("../domain.jl")
++include("../diagnostics/ocean_content.jl")
++include("../diagnostics/ts_profiles.jl")
++include("../diagnostics/sea_ice.jl")
++include("../diagnostics/sea_ice_transport.jl")
++include("../validation/glorys.jl")
++
++glorys_budget_run = command_line_option("run")
++glorys_budget_days = if !isnothing(glorys_budget_run)
++    run_toml = TOML.parsefile(glorys_budget_run)
++    from, to = DateTime(run_toml["time"]["start_date"]), DateTime(run_toml["time"]["end_date"])
++    collect(Date(from):Day(1):Date(to - Millisecond(1)))
++else
++    from, to = command_line_option("from"), command_line_option("to")
++    (isnothing(from) || isnothing(to)) && error("Which days? --run config.toml, or --from and --to")
++    collect(Date(from):Day(1):Date(to) - Day(1))
++end
++
++glorys_sea_ice_budget!(glorys_budget_days; set_names = region_set_names(validation))
+diff --git a/diagnostics/sea_ice_transport.jl b/diagnostics/sea_ice_transport.jl
+index e62c5fb..359745f 100644
+--- a/diagnostics/sea_ice_transport.jl
++++ b/diagnostics/sea_ice_transport.jl
+@@ -15,7 +15,7 @@
+ 
+ @isdefined(region_index) || include("diagnostic_files.jl")
+ 
+-using Oceananigans.Grids: immersed_peripheral_node, immersed_inactive_node
++using Oceananigans.Grids: immersed_peripheral_node, immersed_inactive_node, topology
+ using Oceananigans.Operators: Δyᶠᶜᶜ, Δxᶜᶠᶜ
+ 
+ @inline sea_ice_open_face(i, j, k, grid, ℓx, ℓy, ℓz) =
+@@ -24,18 +24,19 @@ using Oceananigans.Operators: Δyᶠᶜᶜ, Δxᶜᶠᶜ
+ """
+     sea_ice_budget_faces(grid)
+ 
+-The lengths (m) of the faces between neighbouring columns of `grid`, at the surface, 0 where a face is closed:
+-`Δy[i-1, j]` for the x-face between columns (i-1, j) and (i, j), i = 2:Nx; `Δx[i, j-1]` for the y-face between (i, j-1)
+-and (i, j), j = 2:Ny.
++The lengths (m) of the x- and y-faces between neighbouring columns of `grid`, at the surface, 0 where a face is closed.
++`Δy[p, j]` belongs to the x-face `i = x_faces[p]` between columns (i-1, j) and (i, j) (on a grid periodic in x, face 1
++is between columns Nx and 1); `Δx[i, j-1]` to the y-face between (i, j-1) and (i, j), j = 2:Ny.
+ """
+ function sea_ice_budget_faces(grid)
+     grid = on_architecture(CPU(), grid)
+     Nx, Ny, Nz = size(grid)
++    x_faces = topology(grid, 1) === Periodic ? (1:Nx) : (2:Nx)
+     Δy = [sea_ice_open_face(i, j, Nz, grid, Face(), Center(), Center()) ? Δyᶠᶜᶜ(i, j, Nz, grid) : 0.0
+-          for i in 2:Nx, j in 1:Ny]
++          for i in x_faces, j in 1:Ny]
+     Δx = [sea_ice_open_face(i, j, Nz, grid, Center(), Face(), Center()) ? Δxᶜᶠᶜ(i, j, Nz, grid) : 0.0
+           for i in 1:Nx, j in 2:Ny]
+-    return (; Δy = Float64.(Δy), Δx = Float64.(Δx))
++    return (; Δy = Float64.(Δy), Δx = Float64.(Δx), x_faces)
+ end
+ 
+ # The faces of a saved face field (u on x-faces: dim = 1, (Nx+1) × Ny; v on y-faces: dim = 2, Nx × (Ny+1)), with or
+@@ -61,7 +62,8 @@ end
+     sea_ice_region_inflow(q, u, v, faces, region, R)
+ 
+ The ice volume carried into each of the `R` regions across its edges (m³/s), upwind and centred: `q` = hℵ at the
+-columns (Nx × Ny), `u`, `v` the ice velocity on the faces (sea_ice_saved_faces), `faces` from sea_ice_budget_faces,
++columns (Nx × Ny), `u`, `v` the ice velocity on the faces (`u[i, j]` on the x-face west of column i, `v[i, j]` on the y-face south of
++it: sea_ice_saved_faces, glorys_ice_faces), `faces` from sea_ice_budget_faces,
+ `region` the region index of each column (region_index; 0 outside every region).
+ """
+ function sea_ice_region_inflow(q, u, v, faces, region, R)
+@@ -73,10 +75,11 @@ function sea_ice_region_inflow(q, u, v, faces, region, R)
+         upwind[b+1]  += F;  upwind[a+1]  -= F
+         centred[b+1] += Fc; centred[a+1] -= Fc
+     end
+-    for j in 1:Ny, i in 2:Nx
+-        a, b = region[i-1, j], region[i, j]
+-        (a == b || faces.Δy[i-1, j] == 0) && continue
+-        across!(a, b, u[i, j] * faces.Δy[i-1, j], q[i-1, j], q[i, j])
++    for j in 1:Ny, (p, i) in enumerate(faces.x_faces)
++        west = i == 1 ? Nx : i - 1
++        a, b = region[west, j], region[i, j]
++        (a == b || faces.Δy[p, j] == 0) && continue
++        across!(a, b, u[i, j] * faces.Δy[p, j], q[west, j], q[i, j])
+     end
+     for j in 2:Ny, i in 1:Nx
+         a, b = region[i, j-1], region[i, j]
+diff --git a/plotting/sea_ice_budget.jl b/plotting/sea_ice_budget.jl
+index f68b615..a2a0e5b 100644
+--- a/plotting/sea_ice_budget.jl
++++ b/plotting/sea_ice_budget.jl
+@@ -3,7 +3,10 @@
+ # region set of validation.toml. Cumulative from each run's first daily mean, km³:
+ #   thermodynamics (solid)   ΔV − transport in: growth − melt
+ #   transport in (dashed)    across the region's edges, from the daily means (upwind)
+-#   ΔV (dotted)              the run's change of volume; GLORYS's (black) includes its assimilation increments
++#   ΔV (dotted)              the run's change of volume
++# GLORYS in black, the same three from its daily means (analysis/glorys_sea_ice_budget.jl): its "thermodynamics" is the
++# rest of its change, growth − melt and its assimilation increments; without that file only its ΔV (every
++# [sea_ice] every_days, analysis/validation_diagnostics.jl GLORYS).
+ # Writes sea_ice_budget_<set>.png to `figure_dir` (for several runs, compare_<experiment>_<experiment>...), and
+ # sea_ice_budget_runs_<set>.md: each run's terms over the span common to all runs, by region.
+ #
+@@ -33,9 +36,30 @@ for set in region_set_names(validation)
+     glorys = isempty(glorys_days) ? nothing :
+              (; dates = [DateTime(only(p.dates)) for p in glorys_days],
+                 volume = stack(p.volume[:, 1] for p in glorys_days))
+-    isnothing(glorys) && @warn "No GLORYS sea ice ($set) for the runs' days: analysis/validation_diagnostics.jl GLORYS --run <config>"
+ 
+-    shown = filter(r -> any(maximum(d.volume[r, :]; init = 0.0) > 0 for d in runs), eachindex(codes))
++    # GLORYS's budget (analysis/glorys_sea_ice_budget.jl), every day: cumulative from its first day, at noon, as the runs'
++    budget_days = filter(p -> first_day ≤ DateTime(only(p.dates)) < last_day,
++                         something(read_dataset("GLORYS", "sea_ice_budget", set), []))
++    glorys_budget = nothing
++    if !isempty(budget_days)
++        noons = [DateTime(only(p.dates)) + Hour(12) for p in budget_days]
++        V = stack(p.volume[:, 1] for p in budget_days)
++        inflow_rates = [stack(getfield(p, q)[:, 1] for p in budget_days) for q in (:inflow, :inflow_centred)]
++        seconds = Dates.value.(noons .- first(noons)) ./ 1000
++        all(diff(seconds) .== 86400) || @warn "GLORYS's sea-ice budget ($set) has missing days: the transport is " *
++                                              "integrated over the gaps"
++        cumulative(F) = cumsum(hcat(zeros(size(F, 1)), (F[:, 1:end-1] .+ F[:, 2:end]) ./ 2 .* diff(seconds)'); dims = 2)
++        transport_in, transport_in_centred = cumulative.(inflow_rates)
++        delta_volume = V .- V[:, 1]
++        glorys_budget = (; noons, volume = V, delta_volume, transport_in, transport_in_centred,
++                           thermodynamics = delta_volume .- transport_in)
++    end
++    isnothing(glorys) && isnothing(glorys_budget) &&
++        @warn "No GLORYS sea ice ($set) for the runs' days: analysis/glorys_sea_ice_budget.jl --run <config>"
++    isnothing(glorys_budget) && @info "No GLORYS sea-ice budget ($set): only its ΔV. analysis/glorys_sea_ice_budget.jl --run <config>"
++
++    shown = filter(r -> any(maximum(d.volume[r, :]; init = 0.0) > 0 for d in runs) ||
++                        (!isnothing(glorys_budget) && maximum(glorys_budget.volume[r, :]; init = 0.0) > 0), eachindex(codes))
+     isempty(shown) && (@warn "No sea ice in any region of $set"; continue)
+     n = length(shown)
+ 
+@@ -52,7 +76,13 @@ for set in region_set_names(validation)
+             lines!(ax, t, d.transport_in[r, :] ./ 1e9; color = run_colors[k], linestyle = :dash)
+             lines!(ax, t, d.delta_volume[r, :] ./ 1e9; color = run_colors[k], linestyle = :dot, linewidth = 1)
+         end
+-        if !isnothing(glorys)
++        if !isnothing(glorys_budget)
++            t = day_axis(glorys_budget.noons)
++            lines!(ax, t, glorys_budget.thermodynamics[r, :] ./ 1e9; color = :black,
++                   label = "GLORYS (solid: thermodynamics + assimilation)")
++            lines!(ax, t, glorys_budget.transport_in[r, :] ./ 1e9; color = :black, linestyle = :dash)
++            lines!(ax, t, glorys_budget.delta_volume[r, :] ./ 1e9; color = :black, linestyle = :dot, linewidth = 1)
++        elseif !isnothing(glorys)
+             g = glorys.volume[r, :]
+             scatterlines!(ax, day_axis(glorys.dates .+ Hour(12)), (g .- first(g)) ./ 1e9; color = :black, markersize = 5,
+                           label = "GLORYS ΔV")
+@@ -74,8 +104,9 @@ for set in region_set_names(validation)
+     println(io, "# Ice volume budget by region: $title, $set regions\n")
+     println(io, "km³, $(Date(common_first)) to $(Date(common_last)) (middles of the daily means). ΔV / transport in ",
+             "(upwind; centred) / thermodynamics.\n")
+-    println(io, "| Region | ", join(experiments, " | "), " |")
+-    println(io, "|---|", repeat("---|", length(runs)))
++    with_glorys = !isnothing(glorys_budget) && common_first in glorys_budget.noons && common_last in glorys_budget.noons
++    println(io, "| Region | ", join(experiments, " | "), with_glorys ? " | GLORYS (rest = thermodynamics + assimilation) |" : " |")
++    println(io, "|---|", repeat("---|", length(runs) + with_glorys))
+     for r in shown
+         cells = map(runs) do d
+             a = findfirst(==(common_first), middles(d))
+@@ -85,6 +116,14 @@ for set in region_set_names(validation)
+             @sprintf("%+.0f / %+.0f (%+.0f) / %+.0f", change_of(:delta_volume), change_of(:transport_in),
+                      change_of(:transport_in_centred), change_of(:thermodynamics))
+         end
++        if with_glorys
++            a = findfirst(==(common_first), glorys_budget.noons)
++            b = findfirst(==(common_last), glorys_budget.noons)
++            glorys_change(q) = (getfield(glorys_budget, q)[r, b] - getfield(glorys_budget, q)[r, a]) / 1e9
++            push!(cells, @sprintf("%+.0f / %+.0f (%+.0f) / %+.0f", glorys_change(:delta_volume),
++                                  glorys_change(:transport_in), glorys_change(:transport_in_centred),
++                                  glorys_change(:thermodynamics)))
++        end
+         println(io, "| $(codes[r]) $(region_names[r]) | ", join(cells, " | "), " |")
+     end
+     table = String(take!(io))
+diff --git a/validation/glorys.jl b/validation/glorys.jl
+index 1503969..e1ba4f8 100644
+--- a/validation/glorys.jl
++++ b/validation/glorys.jl
+@@ -264,3 +264,72 @@ function glorys_sea_ice_diagnostics!(days; settings, set_names, grid_date = noth
+         end
+     end
+ end
++
++# ## Sea-ice volume budget by region
++
++# GLORYS's ice velocity (eastward: dim = 1, northward: dim = 2, at its cell centres, NaN on land and open water) on the
++# faces of its cells, as diagnostics/sea_ice_transport.jl takes it: `f[i, j]` on the face west (dim = 1; face 1 is
++# between columns Nx and 1, used only on a grid periodic in longitude) or south (dim = 2) of column (i, j). The mean of
++# the two columns where both have ice, the one that has where only one does (the ice edge), 0 where neither has.
++function glorys_ice_faces(c, dim)
++    Nx, Ny = size(c)
++    face_value(a, b) = isfinite(a) ? (isfinite(b) ? (a + b) / 2 : a) : (isfinite(b) ? b : 0.0)
++    f = zeros(Nx, Ny)
++    if dim == 1
++        for j in 1:Ny, i in 1:Nx
++            f[i, j] = face_value(c[i == 1 ? Nx : i - 1, j], c[i, j])
++        end
++    else
++        for j in 2:Ny, i in 1:Nx
++            f[i, j] = face_value(c[i, j-1], c[i, j])
++        end
++    end
++    return f
++end
++
++"""
++    glorys_sea_ice_budget!(days; set_names, grid_date = first(days))
++
++GLORYS's ice volume and the volume carried into each region across its edges, every day of `days`, from its daily means
++of siconc, sithick, usi and vsi on its own 1/12° cells, with the same code as the model's
++(diagnostics/sea_ice_transport.jl: upwind and centred, faces between ocean columns, across the dateline too). Over its
++regions inside the model domain; ice carried in from outside the domain (Bering Strait, the Atlantic) counts as
++transport. Kept in <validation_dir>/GLORYS/sea_ice_budget/<set>/<day>.jld2: volume (m³), inflow and inflow_centred
++(m³/s), one value per region. The rest of GLORYS's change of volume is its thermodynamics **and** its assimilation
++increments (it assimilates concentration). Days already there are skipped. Needs domain.jl, diagnostics/sea_ice.jl,
++diagnostics/sea_ice_transport.jl and validation_config.jl.
++"""
++function glorys_sea_ice_budget!(days; set_names, grid_date = first(days))
++    isempty(days) && return @info "GLORYS sea-ice budget: no days"
++    region = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++    grid, _, _ = glorys_grid(region, first(glorys_periods([grid_date]));
++                             dataset = glorys_means() == "monthly" ? GLORYSMonthly() : GLORYSDaily())
++    within = within_model_domain(grid)
++    sets   = [region_masks(grid; set, within) for set in set_names]
++    foreach(regions -> save_dataset_regions("GLORYS", "sea_ice_budget", regions, grid), sets)
++    index  = [region_index(grid, regions) for regions in sets]
++    area   = cell_areas(grid)
++    faces  = sea_ice_budget_faces(grid)
++    Nx, Ny = size(grid)[1:2]
++    @info @sprintf("GLORYS sea-ice budget: %d × %d columns, %s in longitude, %d days", Nx, Ny,
++                   faces.x_faces == 1:Nx ? "periodic" : "bounded", length(days))
++
++    for date in Date.(days)
++        todo = [s for (s, regions) in enumerate(sets)
++                if !isfile(period_file("GLORYS", "sea_ice_budget", regions.set, string(date)))]
++        isempty(todo) && continue
++        variable(name) = (v = read_glorys(name, GLORYSDaily(), region; date);
++                          size(v.data) == (Nx, Ny) || error("GLORYS's $name ($(size(v.data))) is not on the grid of its deptho ($Nx × $Ny)");
++                          v.data)
++        q = sea_ice_volume_per_area(variable(:sea_ice_concentration), variable(:sea_ice_thickness))
++        u = glorys_ice_faces(variable(:sea_ice_u_velocity), 1)
++        v = glorys_ice_faces(variable(:sea_ice_v_velocity), 2)
++        for s in todo
++            regions = sets[s]
++            volume = [sum(area[regions.masks[code]] .* q[regions.masks[code]]; init = 0.0) for code in regions.codes]
++            inflow, inflow_centred = sea_ice_region_inflow(q, u, v, faces, index[s], length(regions.codes))
++            save_dataset_period("GLORYS", "sea_ice_budget", regions.set, string(date),
++                                [(; volume, inflow, inflow_centred)]; dates = [date])
++        end
++    end
++end
+-- 
+2.43.0
+
