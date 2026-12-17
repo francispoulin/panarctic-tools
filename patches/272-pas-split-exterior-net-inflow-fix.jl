@@ -4,10 +4,10 @@
 # Bug: the depth means are sampled over the whole band, seam halos included, but `face_geometry` ran over the rank's own
 # columns only, so the shift factor was 0 in the halos and their copies stayed unshifted; the Flather transport (and the
 # boundary u, v) on the halo columns then differed from the owner's: 1 vs 2 GPUs differ on the open row at the seam,
-# only with the volume control on (confirmed with 084, 2026-12-16). Fix: geometry over `connected_range` (1:N on one
+# only with the volume control on (confirmed with 271, 2026-12-16). Fix: geometry over `connected_range` (1:N on one
 # rank, so a single GPU is unchanged), Q and W summed over the own columns (`interior`), shift applied to every column.
 #
-#   bash session.sh run <name> 'include("<panarctic-tools>/patches/085-pas-split-exterior-net-inflow-fix.jl")'
+#   bash session.sh run <name> 'include("<panarctic-tools>/patches/272-pas-split-exterior-net-inflow-fix.jl")'
 # then a config request in the same session (the model is rebuilt, so it picks the methods up).
 M = parentmodule(typeof(ocean.model.exchanger))
 @eval M begin

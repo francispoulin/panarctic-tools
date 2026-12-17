@@ -1,6 +1,6 @@
 # Exterior net-inflow shift at the seam: run in a warm session with
-#   bash session.sh run one 'include("<panarctic-tools>/patches/084-pas-split-exterior-check.jl")'
-#   bash session.sh run two 'include("<panarctic-tools>/patches/084-pas-split-exterior-check.jl")'
+#   bash session.sh run one 'include("<panarctic-tools>/patches/271-pas-split-exterior-check.jl")'
+#   bash session.sh run two 'include("<panarctic-tools>/patches/271-pas-split-exterior-check.jl")'
 # Writes session/<name>/exterior_<rank>.txt: for global columns 30–39 on the south (Atlantic) side, own and halo copies of
 # the exchanger's depth-mean normal velocity (current, previous), the shift factor Hᵖ⁻¹, and the barotropic V[i, 1].
 # Hypothesis: NumericalEarth's `adjust_exterior_transport!` (PR #938) shifts the depth means with a factor computed over
