@@ -1,0 +1,197 @@
+From 883d696c475743c3a913443884a4236ebd51f54c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 16:02:53 -0500
+Subject: [PATCH] =?UTF-8?q?302:=20G(h=E2=82=91)=20twin=20on=20the=20heat-f?=
+ =?UTF-8?q?lux=20base,=20and=20the=20daily=20speed=20ratio=20against=20the?=
+ =?UTF-8?q?=20wind-stress=20ratio?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+config_sep2005_15km_nz50_ice_ref_heatflux_lim2g.toml: _ice_ref_heatflux + LIM2's conduction factor G(hₑ) (growth
+deficit). plotting/speed_wind_ratio.jl: per region and day, ice speed run/GLORYS against wind stress JRA55/ERA5;
+correlation and slope of the logs, both ratios by ERA5 wind tercile, scatter figure.
+---
+ ...2005_15km_nz50_ice_ref_heatflux_lim2g.toml | 77 +++++++++++++++++
+ plotting/speed_wind_ratio.jl                  | 85 +++++++++++++++++++
+ 2 files changed, 162 insertions(+)
+ create mode 100644 config_sep2005_15km_nz50_ice_ref_heatflux_lim2g.toml
+ create mode 100644 plotting/speed_wind_ratio.jl
+
+diff --git a/config_sep2005_15km_nz50_ice_ref_heatflux_lim2g.toml b/config_sep2005_15km_nz50_ice_ref_heatflux_lim2g.toml
+new file mode 100644
+index 0000000..2cbb070
+--- /dev/null
++++ b/config_sep2005_15km_nz50_ice_ref_heatflux_lim2g.toml
+@@ -0,0 +1,77 @@
++# Twin of config_sep2005_15km_nz50_ice_ref_heatflux.toml (reference physics + LIM2 ice–ocean heat flux, the PR F
++# candidate) with LIM2's sub-grid conduction factor G(hₑ) ([sea_ice] conduction_factor = "lim2"; LIM2/GLORYS12 have it,
++# NumericalEarth's default does not). Targets the growth deficit (G): on the CATKE base it gave +177 km³ (lim2g, 17 Dec).
++# Prediction (claude/sea-ice-investigation-plan.md): +150–200 km³ by day 61, mostly in the basins; ice speed within 2 %.
++# Starts without the ice on land cells (patch 271).
++#
++# Run with:  julia --project=. panarctic.jl config_sep2005_15km_nz50_ice_ref_heatflux_lim2g.toml
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_nz50_ice_ref_heatflux_lim2g"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++vertical_mixing_closure = "NEMO"       # NEMO's TKE scheme, GLORYS12's (as the reference hindcast; the control used CATKE)
++nemo_parameters         = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults (nemo_tke_presets.jl)
++air_sea_fluxes          = "core"       # CORE bulk formulae over open water (as the reference hindcast and GLORYS12)
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++ice_ocean_heat_flux = "lim2"      # LIM2's bulk flux, u★ from the ice–ocean slip (sea_ice_lim2.jl)
++conduction_factor = "lim2"        # LIM2's sub-grid conduction factor G(hₑ) (Fichefet & Morales Maqueda 1997; sea_ice_conduction_factor.jl)
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/plotting/speed_wind_ratio.jl b/plotting/speed_wind_ratio.jl
+new file mode 100644
+index 0000000..8b54b03
+--- /dev/null
++++ b/plotting/speed_wind_ratio.jl
+@@ -0,0 +1,85 @@
++# Is the ice speed excess over GLORYS the winds' doing? Day by day and region by region, the run's ice speed / GLORYS's
++# (sea_ice_drift_split_<set>.jld2 and GLORYS's, analysis/sea_ice_drift_split.jl, analysis/glorys_sea_ice_drift_split.jl)
++# against the wind stress over the run's ice from JRA55-do / ERA5 (wind_stress_over_ice_<set>.jld2,
++# analysis/wind_stress_over_ice.jl). If the speed ratio follows the wind ratio, the winds set the excess; if it rises in
++# strong wind while the wind ratio stays flat, it is how the ice responds (claude/sea-ice-investigation-plan.md, 18 Dec).
++#
++#   julia --project=. plotting/speed_wind_ratio.jl config.toml
++#
++# Per region: the correlation of log(speed ratio) with log(wind-stress ratio) over the days, the slope of that fit, and
++# both ratios in terciles of ERA5's wind speed (calm / middle / windy). Writes speed_wind_ratio_<set>.md and
++# speed_wind_ratio_<set>.png (one panel per region: daily speed ratio against wind-stress ratio, coloured and marked by
++# tercile) to the run's figure folder.
++
++include("runs.jl")
++
++using Printf, Statistics
++
++for set in region_set_names(validation)
++    drift = only(read_runs("sea_ice_drift_split", set))
++    wind  = only(read_runs("wind_stress_over_ice", set))
++    glorys_days = something(read_dataset("GLORYS", "sea_ice_drift_split", set), [])
++    isempty(glorys_days) && (@warn "No GLORYS drift split ($set): analysis/glorys_sea_ice_drift_split.jl first"; continue)
++    glorys_of = Dict(DateTime(only(p.dates)) => p for p in glorys_days)
++    drift.regions_codes == wind.regions_codes || error("The drift split and the wind stress have different regions ($set)")
++    codes, names_ = drift.regions_codes, drift.regions_names
++
++    io = IOBuffer()
++    println(io, "# Ice speed / GLORYS's against wind stress JRA55 / ERA5, day by day: $(first(experiments)), $set regions\n")
++    println(io, "Daily values over the run's ice. Correlation and slope of log(speed ratio) on log(wind-stress ratio); ",
++            "the toy model's exponent for speed on stress is ~0.6 (measured with `_cd1p4`, 18 Dec). Terciles of ERA5's ",
++            "mean wind speed over the region's ice: mean speed ratio / mean wind-stress ratio.\n")
++    println(io, "| Region | Days | Correlation | Slope | Calm | Middle | Windy |")
++    println(io, "|---|---|---|---|---|---|---|")
++    panels = []
++    for r in eachindex(codes)
++        rows = NamedTuple[]
++        for (t, day) in enumerate(drift.dates)
++            g = get(glorys_of, day, nothing)
++            w = findfirst(==(day), wind.dates)
++            (isnothing(g) || isnothing(w)) && continue
++            ms, gs = drift.ice_speed[r, t], g.ice_speed[r, 1]
++            jτ, eτ, eU = wind.jra55_stress[r, w], wind.era5_stress[r, w], wind.era5_speed[r, w]
++            all(isfinite, (ms, gs, jτ, eτ, eU)) && gs > 0.01 && eτ > 0 || continue
++            push!(rows, (; speed = ms / gs, stress = jτ / eτ, wind = eU))
++        end
++        length(rows) < 15 && continue
++        x = log.(getfield.(rows, :stress)); y = log.(getfield.(rows, :speed))
++        c = cor(x, y)
++        slope = cov(x, y) / var(x)
++        winds = getfield.(rows, :wind)
++        edges = quantile(winds, [1 / 3, 2 / 3])
++        tercile(u) = u ≤ edges[1] ? 1 : u ≤ edges[2] ? 2 : 3
++        cells = map(1:3) do k
++            sel = filter(row -> tercile(row.wind) == k, rows)
++            isempty(sel) ? "—" : @sprintf("%.2f / %.2f", mean(getfield.(sel, :speed)), mean(getfield.(sel, :stress)))
++        end
++        @printf(io, "| %s %s | %d | %.2f | %.2f | %s |\n", codes[r], names_[r], length(rows), c, slope, join(cells, " | "))
++        push!(panels, (; code = codes[r], name = names_[r], rows, tercile))
++    end
++    table = String(take!(io))
++    print(table)
++    write(joinpath(figures, "speed_wind_ratio_$(lowercase(set)).md"), table)
++
++    isempty(panels) && continue
++    n = length(panels)
++    fig = Figure(size = figure_size(n) .+ (0, 90))
++    first_ax = nothing
++    styles = [(:steelblue, :circle, "calm"), (:darkgoldenrod, :utriangle, "middle"), (:firebrick, :rect, "windy")]
++    for (p, panel_) in enumerate(panels)
++        ax = Axis(panel(fig, p, n); title = "$(panel_.code)  $(panel_.name)", xlabel = "wind stress JRA55 / ERA5",
++                  ylabel = "ice speed run / GLORYS")
++        hlines!(ax, 1; color = :gray70, linewidth = 0.5); vlines!(ax, 1; color = :gray70, linewidth = 0.5)
++        for (k, (color, marker, label)) in enumerate(styles)
++            sel = filter(row -> panel_.tercile(row.wind) == k, panel_.rows)
++            isempty(sel) && continue
++            scatter!(ax, getfield.(sel, :stress), getfield.(sel, :speed); color, marker, markersize = 7, label = "$label (ERA5 wind tercile)")
++        end
++        p == 1 && (first_ax = ax)
++    end
++    legend_below!(fig, first_ax, cld(n, columns(n)))
++    heading!(fig, "Daily ice speed ratio against wind-stress ratio", "$(first(experiments)) · $set regions · run / GLORYS against JRA55 / ERA5 over the run's ice")
++    file = joinpath(figures, "speed_wind_ratio_$(lowercase(set)).png")
++    save(file, fig)
++    @info "Wrote $file"
++end
+-- 
+2.43.0
+
