@@ -1,0 +1,271 @@
+From 0eca012aa42a4e75ef90b530d0f972399240e48e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 10:53:13 -0500
+Subject: [PATCH] 289: ice drift split into the ocean current under the ice and
+ the slip, by region (analysis and runs table)
+
+analysis/sea_ice_drift_split.jl: for every daily mean of a run, over the cells with ice, area-weighted ice speed
+= current along the drift (top-cell ocean velocity projected on the drift) + slip along the drift, and the speeds
+of current and slip; sea_ice_drift_split_<set>.jld2 and a monthly table. plotting/sea_ice_drift_split.jl: several
+runs side by side over their common days. The function is grid-agnostic so GLORYS can follow.
+---
+ analysis/sea_ice_drift_split.jl    | 131 +++++++++++++++++++++++++++++
+ diagnostics/sea_ice_drift_split.jl |  52 ++++++++++++
+ plotting/sea_ice_drift_split.jl    |  48 +++++++++++
+ 3 files changed, 231 insertions(+)
+ create mode 100644 analysis/sea_ice_drift_split.jl
+ create mode 100644 diagnostics/sea_ice_drift_split.jl
+ create mode 100644 plotting/sea_ice_drift_split.jl
+
+diff --git a/analysis/sea_ice_drift_split.jl b/analysis/sea_ice_drift_split.jl
+new file mode 100644
+index 0000000..0d86c23
+--- /dev/null
++++ b/analysis/sea_ice_drift_split.jl
+@@ -0,0 +1,131 @@
++# A run's ice drift split into the ocean current under the ice and the slip, by region, for every daily mean
++# (diagnostics/sea_ice_drift_split.jl). Says whether the ice is too fast because the ocean under it moves too fast or
++# because it slips too fast over the ocean, before any new twin is run (claude/sea-ice-investigation-plan.md, step 2).
++#
++#   julia --project=. analysis/sea_ice_drift_split.jl [config.toml]
++#
++# Reads arctic_sea_ice.jld2 (ℵ, uᵢ, vᵢ) and arctic_ocean.jld2 (u, v of the top level, and the grid) from `output_dir`;
++# the two files' averages are matched by their times. Writes, for each region set of validation.toml (e.g. _pan, _tsar):
++#   sea_ice_drift_split_<set>.jld2 (diagnostics folder, as sea_ice_<set>.jld2): (region, average) ice_speed,
++#       current_along, slip_along, current_speed, slip_speed (m/s), ice_area (m²), with "dates" (each average's start),
++#       "times" and "average_hours"
++#   sea_ice_drift_split_<set>.md (figure folder): by month and over the run, per region, means of the daily values, cm/s
++# plotting/sea_ice_drift_split.jl puts several runs side by side.
++#
++# Runs on the CPU, after the run. Reads the whole 3-D u and v of each day (~60 MB each at 15 km nz50).
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../diagnostics/sea_ice.jl")
++include("../diagnostics/sea_ice_drift_split.jl")
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Dates, JLD2, Printf
++
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: run panarctic.jl $config_file first")
++isfile(ocean_output_file)   || error("No ocean output $ocean_output_file: run panarctic.jl $config_file first")
++
++drift_split_grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++drift_split_Nx, drift_split_Ny = size(drift_split_grid)[1:2]
++drift_split_Nz   = Int(config["grid"]["Nz"])
++drift_split_area = cell_areas(drift_split_grid)
++drift_split_sets = [region_masks(drift_split_grid; set) for set in region_set_names(validation)]
++drift_split_settings = sea_ice_settings(validation)
++
++# The saved averages of a file: their iterations (keys) and times (s, the end of each window)
++function drift_split_saved_times(path)
++    jldopen(path) do file
++        keys_ = sort(filter(!=("serialized"), keys(file["timeseries/t"])), by = s -> parse(Int, s))
++        keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
++    end
++end
++drift_split_ice_keys, drift_split_ice_times = drift_split_saved_times(sea_ice_output_file)
++drift_split_ocean_keys, drift_split_ocean_times = drift_split_saved_times(ocean_output_file)
++drift_split_ocean_key = Dict(zip(drift_split_ocean_times, drift_split_ocean_keys))
++
++# The averages after the initial state, with an ocean average at the same time
++drift_split_averages = [n for n in eachindex(drift_split_ice_times)
++                        if drift_split_ice_times[n] > 0 && haskey(drift_split_ocean_key, drift_split_ice_times[n])]
++isempty(drift_split_averages) && error("No sea-ice average with an ocean average at the same time")
++length(drift_split_averages) < count(>(0), drift_split_ice_times) &&
++    @warn "Some sea-ice averages have no ocean average at the same time: left out"
++
++drift_split_window = Millisecond(round(Int, config["output"]["average_hours"] * 3600_000))
++drift_split_start  = DateTime(config["time"]["start_date"])
++drift_split_dates  = [drift_split_start + Millisecond(round(Int, 1000 * drift_split_ice_times[n])) - drift_split_window
++                      for n in drift_split_averages]
++
++# ## Every average
++
++drift_split_results = [Any[] for _ in drift_split_sets]
++jldopen(sea_ice_output_file) do ice_file
++    jldopen(ocean_output_file) do ocean_file
++        for n in drift_split_averages
++            ice(name)   = ice_file["timeseries/$name/$(drift_split_ice_keys[n])"]
++            ocean(name) = saved_top_level(ocean_file["timeseries/$name/$(drift_split_ocean_key[drift_split_ice_times[n]])"],
++                                          drift_split_Nz)
++            Nx, Ny = drift_split_Nx, drift_split_Ny
++            ℵ  = saved_centres(ice("ℵ"), Nx, Ny)
++            uᵢ = saved_faces_at_centres(ice("uᵢ"), Nx, Ny, 1)
++            vᵢ = saved_faces_at_centres(ice("vᵢ"), Nx, Ny, 2)
++            uₒ = saved_faces_at_centres(ocean("u"), Nx, Ny, 1)
++            vₒ = saved_faces_at_centres(ocean("v"), Nx, Ny, 2)
++            for (s, regions) in enumerate(drift_split_sets)
++                push!(drift_split_results[s], sea_ice_drift_split(drift_split_area, ℵ, uᵢ, vᵢ, uₒ, vₒ, regions;
++                                                                  drift_split_settings...))
++            end
++        end
++    end
++end
++@info @sprintf("Ice drift split of %d averages, %s to %s", length(drift_split_averages), Date(first(drift_split_dates)),
++               Date(last(drift_split_dates) + drift_split_window))
++
++# ## Files and tables
++
++sea_ice_drift_split_file(set) = joinpath(run_diagnostics_dir, "sea_ice_drift_split_$(lowercase(set)).jld2")
++
++# The mean over averages a:b of a quantity, leaving out the days without ice in the region (NaN)
++function drift_split_mean(results, q, r, span)
++    x = filter(isfinite, [getfield(results[t], q)[r] for t in span])
++    return isempty(x) ? NaN : sum(x) / length(x)
++end
++
++drift_split_month(t) = (d = drift_split_dates[t] + drift_split_window ÷ 2; Date(year(d), month(d)))
++
++for (s, regions) in enumerate(drift_split_sets)
++    results = [r for r in drift_split_results[s]]
++    save_diagnostics(sea_ice_drift_split_file(regions.set), results, regions, drift_split_grid;
++                     dates = drift_split_dates, times = drift_split_ice_times[drift_split_averages],
++                     average_hours = config["output"]["average_hours"])
++
++    T = length(results)
++    months = unique(drift_split_month.(1:T))
++    spans  = [(Dates.format(m, "yyyy-mm"), findall(t -> drift_split_month(t) == m, 1:T)) for m in months]
++    length(spans) > 1 && push!(spans, ("Whole run", collect(1:T)))
++
++    io = IOBuffer()
++    println(io, "# Ice drift: ocean current under the ice + slip, $experiment, $(regions.set) regions\n")
++    println(io, "cm/s, means of the daily values over the cells with ice (ℵ > $(drift_split_settings.extent_threshold)). ",
++            "Ice speed = current along the drift + slip along the drift (exactly); |current| and |slip| are the speeds ",
++            "of each. Current: the model's top cell ($drift_split_Nz levels).\n")
++    for (label, span) in spans
++        @printf(io, "## %s (%s to %s)\n\n", label, Date(drift_split_dates[first(span)]),
++                Date(drift_split_dates[last(span)] + drift_split_window))
++        println(io, "| Region | Ice speed | Current along | Slip along | Current share | abs(current) | abs(slip) |")
++        println(io, "|---|---|---|---|---|---|---|")
++        for (r, code) in enumerate(regions.codes)
++            m(q) = 100 * drift_split_mean(results, q, r, span)
++            isfinite(m(:ice_speed)) || continue
++            @printf(io, "| %s %s | %.1f | %.1f | %.1f | %.0f %% | %.1f | %.1f |\n", code, regions.names[r], m(:ice_speed),
++                    m(:current_along), m(:slip_along), 100 * m(:current_along) / m(:ice_speed), m(:current_speed),
++                    m(:slip_speed))
++        end
++        println(io)
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figure_dir, "sea_ice_drift_split_$(lowercase(regions.set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+diff --git a/diagnostics/sea_ice_drift_split.jl b/diagnostics/sea_ice_drift_split.jl
+new file mode 100644
+index 0000000..5751502
+--- /dev/null
++++ b/diagnostics/sea_ice_drift_split.jl
+@@ -0,0 +1,52 @@
++# The ice drift split into the ocean current under the ice and the slip, by region. Toy model of 15 Dec
++# (claude/post-talk-notes-2026-12-15.md): ice speed ≈ ocean surface current + slip, the two about equal. This says, run by
++# run and region by region, which of the two is large, so that the speed bias is looked for on the right side (ocean:
++# Beaufort Gyre, open-water stress, top cell; ice: wind stress, ice–ocean drag, strength).
++#
++# For each region, over the cells with ℵ > extent_threshold (validation.toml [sea_ice], as sea_ice_statistics), area-
++# weighted means of
++#   ice_speed      |uᵢ|                                                        m/s
++#   current_along  uₒ · ûᵢ          the ocean current under the ice, along the drift      m/s
++#   slip_along     (uᵢ − uₒ) · ûᵢ   the slip, along the drift                              m/s
++#                  current_along + slip_along = ice_speed exactly (ûᵢ = uᵢ / |uᵢ|; 0 where the ice does not move)
++#   current_speed  |uₒ|                                                        m/s
++#   slip_speed     |uᵢ − uₒ|                                                   m/s
++#   ice_area       Σ A over those cells                                        m²
++# uₒ is the ocean velocity of the level the ice drags against (the model's top cell), uᵢ the ice velocity, both at the cell
++# centres and from the same daily means. Daily means of velocities are slower than the instantaneous ones; GLORYS's are
++# daily means too, so the comparison is like for like. A value that is not a number counts as 0 (land, no ice).
++# Plain 2-D arrays on any grid: the same function will serve GLORYS (its top level and usi, vsi).
++
++function sea_ice_drift_split(area, ℵ, uᵢ, vᵢ, uₒ, vₒ, regions; extent_threshold)
++    R = length(regions.codes)
++    stats = (ice_speed = fill(NaN, R), current_along = fill(NaN, R), slip_along = fill(NaN, R),
++             current_speed = fill(NaN, R), slip_speed = fill(NaN, R), ice_area = zeros(R))
++    number(x) = isfinite(x) ? Float64(x) : 0.0
++    with_ice = number.(ℵ) .> extent_threshold
++    for (r, code) in enumerate(regions.codes)
++        cells = regions.masks[code] .& with_ice
++        any(cells) || continue
++        a  = area[cells]
++        ui = number.(uᵢ[cells])
++        vi = number.(vᵢ[cells])
++        uo = number.(uₒ[cells])
++        vo = number.(vₒ[cells])
++        s  = hypot.(ui, vi)
++        along(u, v) = [s[k] > 0 ? (u[k] * ui[k] + v[k] * vi[k]) / s[k] : 0.0 for k in eachindex(s)]
++        weighted(x) = sum(a .* x) / sum(a)
++        stats.ice_speed[r]     = weighted(s)
++        stats.current_along[r] = weighted(along(uo, vo))
++        stats.slip_along[r]    = weighted(along(ui .- uo, vi .- vo))
++        stats.current_speed[r] = weighted(hypot.(uo, vo))
++        stats.slip_speed[r]    = weighted(hypot.(ui .- uo, vi .- vo))
++        stats.ice_area[r]      = sum(a)
++    end
++    return stats
++end
++
++# The top interior level of a saved 3-D ocean field (with or without halos), as a 2-D array (halos kept in x and y)
++function saved_top_level(a, Nz)
++    ndims(a) == 3 && size(a, 3) ≥ Nz || error("A saved ocean field of size $(size(a)) has no $Nz levels")
++    hz = (size(a, 3) - Nz) ÷ 2
++    return a[:, :, hz + Nz]
++end
+diff --git a/plotting/sea_ice_drift_split.jl b/plotting/sea_ice_drift_split.jl
+new file mode 100644
+index 0000000..b671cf7
+--- /dev/null
++++ b/plotting/sea_ice_drift_split.jl
+@@ -0,0 +1,48 @@
++# Several runs' ice drift split (sea_ice_drift_split_<set>.jld2, from analysis/sea_ice_drift_split.jl) side by side: for
++# each region, each run's ice speed = current along the drift + slip along the drift, and its current share, as means of
++# the daily values over the days all runs have. A table, no figure.
++# Writes sea_ice_drift_split_runs_<set>.md to the figure folder (for several runs, compare_<experiment>_<experiment>...).
++#
++#   julia --project=. plotting/sea_ice_drift_split.jl config_a.toml [config_b.toml ...]
++
++include("runs.jl")
++
++using Printf
++
++for set in region_set_names(validation)
++    drift_runs = read_runs("sea_ice_drift_split", set)
++    first_run = first(drift_runs)
++    all(d.regions_codes == first_run.regions_codes for d in drift_runs) ||
++        error("The runs' drift splits ($set) were computed with different regions")
++    codes, region_names = first_run.regions_codes, first_run.regions_names
++
++    # The days all runs have (each average's start)
++    common_dates = reduce(intersect, [d.dates for d in drift_runs])
++    isempty(common_dates) && (@warn "The runs have no day in common ($set)"; continue)
++    common_dates = sort(common_dates)
++
++    io = IOBuffer()
++    println(io, "# Ice drift: ocean current under the ice + slip, $title, $set regions\n")
++    println(io, "cm/s, means of the daily values over the cells with ice, $(Date(first(common_dates))) to ",
++            "$(Date(last(common_dates)) + Day(1)) ($(length(common_dates)) daily means). Each cell: ice speed = current ",
++            "along + slip along (current share). Current: each run's top cell.\n")
++    println(io, "| Region | ", join(experiments, " | "), " |")
++    println(io, "|---|", repeat("---|", length(drift_runs)))
++    for r in eachindex(codes)
++        cells = map(drift_runs) do d
++            kept = [t for (t, day) in enumerate(d.dates) if day in common_dates]
++            mean_of(q) = (x = filter(isfinite, getfield(d, q)[r, kept]); isempty(x) ? NaN : 100 * sum(x) / length(x))
++            speed = mean_of(:ice_speed)
++            isfinite(speed) || return "—"
++            @sprintf("%.1f = %.1f + %.1f (%.0f %%)", speed, mean_of(:current_along), mean_of(:slip_along),
++                     100 * mean_of(:current_along) / speed)
++        end
++        all(==("—"), cells) && continue
++        println(io, "| $(codes[r]) $(region_names[r]) | ", join(cells, " | "), " |")
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figures, "sea_ice_drift_split_runs_$(lowercase(set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+-- 
+2.43.0
+
