@@ -1,0 +1,27 @@
+From e7d9dac415e9bff06f13803eb7d5cc7b3667b289 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 13:53:03 -0500
+Subject: [PATCH] 298: iabp_drift.jl accepts the IABP header's "Minute" (the
+ 2005 file) as well as "Min"
+
+---
+ analysis/iabp_drift.jl | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/analysis/iabp_drift.jl b/analysis/iabp_drift.jl
+index ebe7903..bf4c82a 100644
+--- a/analysis/iabp_drift.jl
++++ b/analysis/iabp_drift.jl
+@@ -84,7 +84,8 @@ function iabp_positions(first_time, last_time)
+         for line in eachline(path)
+             fields = strip.(split(line, ','))
+             if isnothing(header)
+-                header = Dict(name => k for (k, name) in enumerate(fields))
++                # the header has "Min" on the web page and "Minute" in the 2005 file (18 Dec): accept both
++                header = Dict((name == "Minute" ? "Min" : name) => k for (k, name) in enumerate(fields))
+                 all(haskey(header, c) for c in ("BuoyID", "Year", "Month", "Day", "Hour", "Min", "Lat", "Lon")) ||
+                     error("Unexpected IABP header in $path: $line")
+                 continue
+-- 
+2.43.0
+
