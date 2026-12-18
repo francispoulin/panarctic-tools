@@ -1,0 +1,212 @@
+From f8ecc601fe0f86e6308e024fd071b10f08fea09c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 11:40:41 -0500
+Subject: [PATCH] =?UTF-8?q?291:=20ice=E2=80=93ocean=20stress=20in=20the=20?=
+ =?UTF-8?q?drift=20split=20(model=20and=20GLORYS)=20and=20a=20stress=20tab?=
+ =?UTF-8?q?le=20in=20the=20runs=20comparison?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ocean_stress = mean ρₒ Cw |uᵢ − uₒ|² and its part along the drift, over the cells with ice, at each model's drag
+level: the run's ice_ocean_drag_coefficient against its top cell; GLORYS's 5e-3 (LIM2) against its 0.5 m level.
+Tests the estimate of 18 Dec (~1.8× GLORYS's ice–ocean stress) with the stress itself. The GLORYS days are computed
+again (new setting ice_ocean_drag); the runs' analysis has to be run again for the new fields.
+---
+ analysis/sea_ice_drift_split.jl    | 19 +++++++++--------
+ diagnostics/sea_ice_drift_split.jl | 15 ++++++++++++--
+ plotting/sea_ice_drift_split.jl    | 33 +++++++++++++++++++++++++++++-
+ validation/glorys.jl               | 10 +++++----
+ 4 files changed, 62 insertions(+), 15 deletions(-)
+
+diff --git a/analysis/sea_ice_drift_split.jl b/analysis/sea_ice_drift_split.jl
+index 0d86c23..c9c7e4f 100644
+--- a/analysis/sea_ice_drift_split.jl
++++ b/analysis/sea_ice_drift_split.jl
+@@ -7,7 +7,8 @@
+ # Reads arctic_sea_ice.jld2 (ℵ, uᵢ, vᵢ) and arctic_ocean.jld2 (u, v of the top level, and the grid) from `output_dir`;
+ # the two files' averages are matched by their times. Writes, for each region set of validation.toml (e.g. _pan, _tsar):
+ #   sea_ice_drift_split_<set>.jld2 (diagnostics folder, as sea_ice_<set>.jld2): (region, average) ice_speed,
+-#       current_along, slip_along, current_speed, slip_speed (m/s), ice_area (m²), with "dates" (each average's start),
++#       current_along, slip_along, current_speed, slip_speed (m/s), ice_area (m²), ocean_stress, ocean_stress_along
++#       (N/m², with the run's ice_ocean_drag_coefficient against its top cell), with "dates" (each average's start),
+ #       "times" and "average_hours"
+ #   sea_ice_drift_split_<set>.md (figure folder): by month and over the run, per region, means of the daily values, cm/s
+ # plotting/sea_ice_drift_split.jl puts several runs side by side.
+@@ -32,6 +33,7 @@ drift_split_Nz   = Int(config["grid"]["Nz"])
+ drift_split_area = cell_areas(drift_split_grid)
+ drift_split_sets = [region_masks(drift_split_grid; set) for set in region_set_names(validation)]
+ drift_split_settings = sea_ice_settings(validation)
++drift_split_drag = Float64(get(get(config, "sea_ice", Dict()), "ice_ocean_drag_coefficient", 5.5e-3))   # as panarctic.jl
+ 
+ # The saved averages of a file: their iterations (keys) and times (s, the end of each window)
+ function drift_split_saved_times(path)
+@@ -73,7 +75,7 @@ jldopen(sea_ice_output_file) do ice_file
+             vₒ = saved_faces_at_centres(ocean("v"), Nx, Ny, 2)
+             for (s, regions) in enumerate(drift_split_sets)
+                 push!(drift_split_results[s], sea_ice_drift_split(drift_split_area, ℵ, uᵢ, vᵢ, uₒ, vₒ, regions;
+-                                                                  drift_split_settings...))
++                                                                  drift_split_settings..., drag = drift_split_drag))
+             end
+         end
+     end
+@@ -108,18 +110,19 @@ for (s, regions) in enumerate(drift_split_sets)
+     println(io, "# Ice drift: ocean current under the ice + slip, $experiment, $(regions.set) regions\n")
+     println(io, "cm/s, means of the daily values over the cells with ice (ℵ > $(drift_split_settings.extent_threshold)). ",
+             "Ice speed = current along the drift + slip along the drift (exactly); |current| and |slip| are the speeds ",
+-            "of each. Current: the model's top cell ($drift_split_Nz levels).\n")
++            "of each. Current: the model's top cell ($drift_split_Nz levels). Ice–ocean stress ρₒ Cw |slip|² against ",
++            "the top cell, Cw = $drift_split_drag, N/m² (mean and along the drift).\n")
+     for (label, span) in spans
+         @printf(io, "## %s (%s to %s)\n\n", label, Date(drift_split_dates[first(span)]),
+                 Date(drift_split_dates[last(span)] + drift_split_window))
+-        println(io, "| Region | Ice speed | Current along | Slip along | Current share | abs(current) | abs(slip) |")
+-        println(io, "|---|---|---|---|---|---|---|")
++        println(io, "| Region | Ice speed | Current along | Slip along | Current share | abs(current) | abs(slip) | Stress | Stress along |")
++        println(io, "|---|---|---|---|---|---|---|---|---|")
+         for (r, code) in enumerate(regions.codes)
+             m(q) = 100 * drift_split_mean(results, q, r, span)
+             isfinite(m(:ice_speed)) || continue
+-            @printf(io, "| %s %s | %.1f | %.1f | %.1f | %.0f %% | %.1f | %.1f |\n", code, regions.names[r], m(:ice_speed),
+-                    m(:current_along), m(:slip_along), 100 * m(:current_along) / m(:ice_speed), m(:current_speed),
+-                    m(:slip_speed))
++            @printf(io, "| %s %s | %.1f | %.1f | %.1f | %.0f %% | %.1f | %.1f | %.3f | %.3f |\n", code, regions.names[r],
++                    m(:ice_speed), m(:current_along), m(:slip_along), 100 * m(:current_along) / m(:ice_speed),
++                    m(:current_speed), m(:slip_speed), m(:ocean_stress) / 100, m(:ocean_stress_along) / 100)
+         end
+         println(io)
+     end
+diff --git a/diagnostics/sea_ice_drift_split.jl b/diagnostics/sea_ice_drift_split.jl
+index 5751502..1180ceb 100644
+--- a/diagnostics/sea_ice_drift_split.jl
++++ b/diagnostics/sea_ice_drift_split.jl
+@@ -12,15 +12,20 @@
+ #   current_speed  |uₒ|                                                        m/s
+ #   slip_speed     |uᵢ − uₒ|                                                   m/s
+ #   ice_area       Σ A over those cells                                        m²
++#   ocean_stress        |τ| = ρₒ Cw |uᵢ − uₒ|², the ice–ocean stress at the drag level   N/m² (NaN without `drag`)
++#   ocean_stress_along  τ · ûᵢ, its part along the drift (what slows the ice)              N/m²
++#                  with `drag` = Cw of the model (against the level given as uₒ); ρₒ = 1026 kg/m³. From daily means,
++#                  so smaller than the mean of the instantaneous stress (|s|² of a mean slip); the same for GLORYS.
+ # uₒ is the ocean velocity of the level the ice drags against (the model's top cell), uᵢ the ice velocity, both at the cell
+ # centres and from the same daily means. Daily means of velocities are slower than the instantaneous ones; GLORYS's are
+ # daily means too, so the comparison is like for like. A value that is not a number counts as 0 (land, no ice).
+ # Plain 2-D arrays on any grid: the same function will serve GLORYS (its top level and usi, vsi).
+ 
+-function sea_ice_drift_split(area, ℵ, uᵢ, vᵢ, uₒ, vₒ, regions; extent_threshold)
++function sea_ice_drift_split(area, ℵ, uᵢ, vᵢ, uₒ, vₒ, regions; extent_threshold, drag = nothing, ρₒ = 1026.0)
+     R = length(regions.codes)
+     stats = (ice_speed = fill(NaN, R), current_along = fill(NaN, R), slip_along = fill(NaN, R),
+-             current_speed = fill(NaN, R), slip_speed = fill(NaN, R), ice_area = zeros(R))
++             current_speed = fill(NaN, R), slip_speed = fill(NaN, R), ice_area = zeros(R),
++             ocean_stress = fill(NaN, R), ocean_stress_along = fill(NaN, R))
+     number(x) = isfinite(x) ? Float64(x) : 0.0
+     with_ice = number.(ℵ) .> extent_threshold
+     for (r, code) in enumerate(regions.codes)
+@@ -40,6 +45,12 @@ function sea_ice_drift_split(area, ℵ, uᵢ, vᵢ, uₒ, vₒ, regions; extent_
+         stats.current_speed[r] = weighted(hypot.(uo, vo))
+         stats.slip_speed[r]    = weighted(hypot.(ui .- uo, vi .- vo))
+         stats.ice_area[r]      = sum(a)
++        if !isnothing(drag)
++            su, sv = ui .- uo, vi .- vo
++            slip = hypot.(su, sv)
++            stats.ocean_stress[r]       = weighted(ρₒ * drag .* slip .^ 2)
++            stats.ocean_stress_along[r] = weighted(ρₒ * drag .* slip .* along(su, sv))
++        end
+     end
+     return stats
+ end
+diff --git a/plotting/sea_ice_drift_split.jl b/plotting/sea_ice_drift_split.jl
+index cf64773..f249111 100644
+--- a/plotting/sea_ice_drift_split.jl
++++ b/plotting/sea_ice_drift_split.jl
+@@ -2,7 +2,7 @@
+ # each region, each run's ice speed = current along the drift + slip along the drift, and its current share, as means of
+ # the daily values over the days all runs have, and GLORYS's (analysis/glorys_sea_ice_drift_split.jl) on the same days:
+ # with the current of its top level (0.5 m, what its ice drags against) and averaged over the model's top cell
+-# (--top-depth there). A table, no figure.
++# (--top-depth there); then the ice–ocean stress at each one's drag level and its ratio to GLORYS's. Tables, no figure.
+ # Writes sea_ice_drift_split_runs_<set>.md to the figure folder (for several runs, compare_<experiment>_<experiment>...).
+ #
+ #   julia --project=. plotting/sea_ice_drift_split.jl config_a.toml [config_b.toml ...]
+@@ -60,6 +60,37 @@ for set in region_set_names(validation)
+         all(==("—"), cells) && continue
+         println(io, "| $(codes[r]) $(region_names[r]) | ", join(cells, " | "), " |")
+     end
++
++    # The ice–ocean stress at each model's drag level (runs: their top cell and Cw; GLORYS: 0.5 m, 5e-3), and its ratio
++    # to GLORYS's: what the toy model says sets both the current under the ice (∝ τ) and the slip (∝ √τ)
++    stress_mean(d, q, r, kept) = (x = filter(isfinite, getfield(d, q)[r, kept]); isempty(x) ? NaN : sum(x) / length(x))
++    has_stress(d) = hasproperty(d, :ocean_stress)
++    if all(has_stress, drift_runs)
++        glorys_stress = with_glorys && all(p -> hasproperty(p, :ocean_stress), glorys_days)
++        println(io, "\n## Ice–ocean stress at the drag level\n")
++        println(io, "N/m², means of the daily values over the cells with ice: mean |τ| / along the drift",
++                glorys_stress ? "; [ratio of |τ| to GLORYS's]" : "", ". Runs: ρₒ Cw |slip|² against their top cell; ",
++                "GLORYS: against its 0.5 m level, Cw $(glorys_stress ? first(glorys_days).ice_ocean_drag : "—").\n")
++        println(io, "| Region | ", join(experiments, " | "), glorys_stress ? " | GLORYS |" : " |")
++        println(io, "|---|", repeat("---|", length(drift_runs) + glorys_stress))
++        for r in eachindex(codes)
++            g = glorys_stress ? (x = filter(isfinite, [p.ocean_stress[r, 1] for p in glorys_days]);
++                                 isempty(x) ? NaN : sum(x) / length(x)) : NaN
++            ga = glorys_stress ? (x = filter(isfinite, [p.ocean_stress_along[r, 1] for p in glorys_days]);
++                                  isempty(x) ? NaN : sum(x) / length(x)) : NaN
++            cells = map(drift_runs) do d
++                kept = [t for (t, day) in enumerate(d.dates) if day in common_dates]
++                τ, τa = stress_mean(d, :ocean_stress, r, kept), stress_mean(d, :ocean_stress_along, r, kept)
++                isfinite(τ) || return "—"
++                isfinite(g) && g > 0 ? @sprintf("%.3f / %.3f [%.2f]", τ, τa, τ / g) : @sprintf("%.3f / %.3f", τ, τa)
++            end
++            glorys_stress && push!(cells, isfinite(g) ? @sprintf("%.3f / %.3f", g, ga) : "—")
++            all(==("—"), cells) && continue
++            println(io, "| $(codes[r]) $(region_names[r]) | ", join(cells, " | "), " |")
++        end
++    else
++        @info "Some runs' drift splits have no stress (computed before patch 291): run analysis/sea_ice_drift_split.jl again"
++    end
+     table = String(take!(io))
+     print(table)
+     file = joinpath(figures, "sea_ice_drift_split_runs_$(lowercase(set)).md")
+diff --git a/validation/glorys.jl b/validation/glorys.jl
+index c368b3a..46bb34f 100644
+--- a/validation/glorys.jl
++++ b/validation/glorys.jl
+@@ -357,13 +357,14 @@ end
+ 
+ GLORYS's ice drift split by region, every day of `days`, from its daily means of siconc, usi, vsi and the 3-D uo, vo (all
+ at its cell centres, over the domain-wide box): `sea_ice_drift_split` with its top level (0.5 m, the level its ice drags
+-against), and again (fields ending `_top_cell`) with the current averaged over the top `top_depth` metres, the depth of
++against; with its ice–ocean stress for drag coefficient `drag`, LIM2's 5e-3 against that level), and again (fields ending
++`_top_cell`, no stress) with the current averaged over the top `top_depth` metres, the depth of
+ the model's top cell, so that the two models' currents are compared over the same depth. Kept in
+ <validation_dir>/GLORYS/sea_ice_drift_split/<set>/<day>.jld2; days already there are skipped. Downloads the 3-D uo and vo
+ of days not on disk (large). Needs domain.jl, diagnostics/sea_ice.jl, diagnostics/sea_ice_drift_split.jl and
+ validation_config.jl.
+ """
+-function glorys_sea_ice_drift_split!(days; settings, set_names, top_depth, grid_date = first(days))
++function glorys_sea_ice_drift_split!(days; settings, set_names, top_depth, drag = 5e-3, grid_date = first(days))
+     isempty(days) && return @info "GLORYS ice drift split: no days"
+     region = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
+     grid, _, _ = glorys_grid(region, first(glorys_periods([grid_date])); dataset = GLORYSDaily())
+@@ -371,7 +372,8 @@ function glorys_sea_ice_drift_split!(days; settings, set_names, top_depth, grid_
+     sets   = [region_masks(grid; set, within) for set in set_names]
+     for regions in sets
+         save_dataset_regions("GLORYS", "sea_ice_drift_split", regions, grid;
+-                             settings = (; sea_ice_file_settings(settings)..., top_depth = Float64(top_depth)))
++                             settings = (; sea_ice_file_settings(settings)..., top_depth = Float64(top_depth),
++                                         ice_ocean_drag = Float64(drag)))
+     end
+     area   = cell_areas(grid)
+     Nx, Ny = size(grid)[1:2]
+@@ -392,7 +394,7 @@ function glorys_sea_ice_drift_split!(days; settings, set_names, top_depth, grid_
+         uₜ, vₜ = glorys_top_mean(u3.data, u3.depth, top_depth), glorys_top_mean(v3.data, v3.depth, top_depth)
+         for s in todo
+             regions = sets[s]
+-            top_level = sea_ice_drift_split(area, ℵ, uᵢ, vᵢ, uₒ, vₒ, regions; settings...)
++            top_level = sea_ice_drift_split(area, ℵ, uᵢ, vᵢ, uₒ, vₒ, regions; settings..., drag)
+             top_cell  = sea_ice_drift_split(area, ℵ, uᵢ, vᵢ, uₜ, vₜ, regions; settings...)
+             result = (; top_level..., current_along_top_cell = top_cell.current_along,
+                         slip_along_top_cell = top_cell.slip_along, current_speed_top_cell = top_cell.current_speed,
+-- 
+2.43.0
+
