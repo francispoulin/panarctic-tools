@@ -1,0 +1,197 @@
+From 290ae7118f67a5ddde7db09762728193862f858a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 11:05:57 -0500
+Subject: [PATCH] 290: GLORYS's ice drift split by region, and in the runs
+ table
+
+validation/glorys.jl glorys_sea_ice_drift_split!: per day, sea_ice_drift_split on GLORYS's siconc, usi, vsi and the
+current of its top level (0.5 m, what its ice drags against), and again with the current averaged over the top
+--top-depth metres (the model's top cell), so the two models' currents are compared over the same depth.
+analysis/glorys_sea_ice_drift_split.jl --run config.toml --top-depth <m>. plotting/sea_ice_drift_split.jl adds two
+GLORYS columns when its days cover the runs' common days.
+---
+ analysis/glorys_sea_ice_drift_split.jl | 43 ++++++++++++++++
+ plotting/sea_ice_drift_split.jl        | 26 ++++++++--
+ validation/glorys.jl                   | 69 ++++++++++++++++++++++++++
+ 3 files changed, 135 insertions(+), 3 deletions(-)
+ create mode 100644 analysis/glorys_sea_ice_drift_split.jl
+
+diff --git a/analysis/glorys_sea_ice_drift_split.jl b/analysis/glorys_sea_ice_drift_split.jl
+new file mode 100644
+index 0000000..9c3a95b
+--- /dev/null
++++ b/analysis/glorys_sea_ice_drift_split.jl
+@@ -0,0 +1,43 @@
++# GLORYS's ice drift split by region (validation/glorys.jl glorys_sea_ice_drift_split!, diagnostics/sea_ice_drift_split.jl),
++# every day of a run (or --from up to, not including, --to): ice speed = current along the drift + slip along the drift,
++# with the current of its top level (0.5 m, what its ice drags against) and, in the fields ending `_top_cell`, the current
++# averaged over the top --top-depth metres (the thickness of the model's top cell), so the two models' currents compare
++# over the same depth. Kept in <validation_dir>/GLORYS/sea_ice_drift_split/<set>/<day>.jld2, shared by all runs; days
++# already there are skipped (all are computed again if --top-depth changes). plotting/sea_ice_drift_split.jl draws it
++# with the runs' (analysis/sea_ice_drift_split.jl).
++#
++#   julia --project=. analysis/glorys_sea_ice_drift_split.jl --run config.toml --top-depth 8.5
++#   julia --project=. analysis/glorys_sea_ice_drift_split.jl --from 2005-09-01 --to 2005-11-01 --top-depth 8.5
++#
++# Reads per day siconc, usi, vsi (2-D) and uo, vo (3-D) over the analyses' domain-wide box (43°N to the pole); downloads
++# the days not on disk (the 3-D files are large). Needs the GLORYS 3-D file of the first day for its grid. No GPU.
++
++include("../validation_config.jl")
++
++using Dates
++
++include("../domain.jl")
++include("../diagnostics/ocean_content.jl")
++include("../diagnostics/ts_profiles.jl")
++include("../diagnostics/sea_ice.jl")
++include("../diagnostics/sea_ice_transport.jl")
++include("../diagnostics/sea_ice_drift_split.jl")
++include("../validation/glorys.jl")
++
++glorys_drift_top_depth = command_line_option("top-depth")
++isnothing(glorys_drift_top_depth) && error("--top-depth: the thickness (m) of the model's top cell, e.g. 8.5")
++glorys_drift_top_depth = parse(Float64, glorys_drift_top_depth)
++
++glorys_drift_run = command_line_option("run")
++glorys_drift_days = if !isnothing(glorys_drift_run)
++    run_toml = TOML.parsefile(glorys_drift_run)
++    from, to = DateTime(run_toml["time"]["start_date"]), DateTime(run_toml["time"]["end_date"])
++    collect(Date(from):Day(1):Date(to - Millisecond(1)))
++else
++    from, to = command_line_option("from"), command_line_option("to")
++    (isnothing(from) || isnothing(to)) && error("Which days? --run config.toml, or --from and --to")
++    collect(Date(from):Day(1):Date(to) - Day(1))
++end
++
++glorys_sea_ice_drift_split!(glorys_drift_days; settings = sea_ice_settings(validation),
++                            set_names = region_set_names(validation), top_depth = glorys_drift_top_depth)
+diff --git a/plotting/sea_ice_drift_split.jl b/plotting/sea_ice_drift_split.jl
+index b671cf7..cf64773 100644
+--- a/plotting/sea_ice_drift_split.jl
++++ b/plotting/sea_ice_drift_split.jl
+@@ -1,6 +1,8 @@
+ # Several runs' ice drift split (sea_ice_drift_split_<set>.jld2, from analysis/sea_ice_drift_split.jl) side by side: for
+ # each region, each run's ice speed = current along the drift + slip along the drift, and its current share, as means of
+-# the daily values over the days all runs have. A table, no figure.
++# the daily values over the days all runs have, and GLORYS's (analysis/glorys_sea_ice_drift_split.jl) on the same days:
++# with the current of its top level (0.5 m, what its ice drags against) and averaged over the model's top cell
++# (--top-depth there). A table, no figure.
+ # Writes sea_ice_drift_split_runs_<set>.md to the figure folder (for several runs, compare_<experiment>_<experiment>...).
+ #
+ #   julia --project=. plotting/sea_ice_drift_split.jl config_a.toml [config_b.toml ...]
+@@ -26,8 +28,17 @@ for set in region_set_names(validation)
+     println(io, "cm/s, means of the daily values over the cells with ice, $(Date(first(common_dates))) to ",
+             "$(Date(last(common_dates)) + Day(1)) ($(length(common_dates)) daily means). Each cell: ice speed = current ",
+             "along + slip along (current share). Current: each run's top cell.\n")
+-    println(io, "| Region | ", join(experiments, " | "), " |")
+-    println(io, "|---|", repeat("---|", length(drift_runs)))
++    # GLORYS on the same days (its daily mean of day d is the runs' average that starts on d)
++    glorys_days = filter(p -> DateTime(only(p.dates)) in common_dates,
++                         something(read_dataset("GLORYS", "sea_ice_drift_split", set), []))
++    with_glorys = length(glorys_days) == length(common_dates)
++    !with_glorys && @info "GLORYS's drift split ($set) covers $(length(glorys_days)) of the $(length(common_dates)) days: " *
++                          "not shown. analysis/glorys_sea_ice_drift_split.jl --run <config> --top-depth <m>"
++    with_glorys && println(io, "GLORYS: current of its top level (0.5 m) | of the top $(first(glorys_days).top_depth) m ",
++                           "(the model's top cell).\n")
++
++    println(io, "| Region | ", join(experiments, " | "), with_glorys ? " | GLORYS 0.5 m | GLORYS top cell |" : " |")
++    println(io, "|---|", repeat("---|", length(drift_runs) + 2 * with_glorys))
+     for r in eachindex(codes)
+         cells = map(drift_runs) do d
+             kept = [t for (t, day) in enumerate(d.dates) if day in common_dates]
+@@ -37,6 +48,15 @@ for set in region_set_names(validation)
+             @sprintf("%.1f = %.1f + %.1f (%.0f %%)", speed, mean_of(:current_along), mean_of(:slip_along),
+                      100 * mean_of(:current_along) / speed)
+         end
++        if with_glorys
++            glorys_mean(q) = (x = filter(isfinite, [getfield(p, q)[r, 1] for p in glorys_days]);
++                              isempty(x) ? NaN : 100 * sum(x) / length(x))
++            speed = glorys_mean(:ice_speed)
++            for (current, slip) in ((:current_along, :slip_along), (:current_along_top_cell, :slip_along_top_cell))
++                push!(cells, isfinite(speed) ? @sprintf("%.1f = %.1f + %.1f (%.0f %%)", speed, glorys_mean(current),
++                                                        glorys_mean(slip), 100 * glorys_mean(current) / speed) : "—")
++            end
++        end
+         all(==("—"), cells) && continue
+         println(io, "| $(codes[r]) $(region_names[r]) | ", join(cells, " | "), " |")
+     end
+diff --git a/validation/glorys.jl b/validation/glorys.jl
+index e1ba4f8..c368b3a 100644
+--- a/validation/glorys.jl
++++ b/validation/glorys.jl
+@@ -333,3 +333,72 @@ function glorys_sea_ice_budget!(days; set_names, grid_date = first(days))
+         end
+     end
+ end
++
++# ## Ice drift split: ocean current under the ice + slip (diagnostics/sea_ice_drift_split.jl)
++
++# The thickness-weighted mean of a GLORYS 3-D field (levels from the surface down, NaN without data) over the top
++# `top_depth` metres, with the level interfaces of glorys_level_interfaces; NaN where no level of that span has data
++function glorys_top_mean(data, depth, top_depth)
++    zf = glorys_level_interfaces(depth)
++    weights = [max(0.0, min(zf[k+1], top_depth) - zf[k]) for k in eachindex(depth)]
++    total = zeros(size(data, 1), size(data, 2))
++    covered = zeros(size(data, 1), size(data, 2))
++    for k in findall(>(0), weights)
++        layer = view(data, :, :, k)
++        has_data = isfinite.(layer)
++        total   .+= ifelse.(has_data, weights[k] .* layer, 0.0)
++        covered .+= weights[k] .* has_data
++    end
++    return ifelse.(covered .> 0, total ./ max.(covered, eps()), NaN)
++end
++
++"""
++    glorys_sea_ice_drift_split!(days; settings, set_names, top_depth, grid_date = first(days))
++
++GLORYS's ice drift split by region, every day of `days`, from its daily means of siconc, usi, vsi and the 3-D uo, vo (all
++at its cell centres, over the domain-wide box): `sea_ice_drift_split` with its top level (0.5 m, the level its ice drags
++against), and again (fields ending `_top_cell`) with the current averaged over the top `top_depth` metres, the depth of
++the model's top cell, so that the two models' currents are compared over the same depth. Kept in
++<validation_dir>/GLORYS/sea_ice_drift_split/<set>/<day>.jld2; days already there are skipped. Downloads the 3-D uo and vo
++of days not on disk (large). Needs domain.jl, diagnostics/sea_ice.jl, diagnostics/sea_ice_drift_split.jl and
++validation_config.jl.
++"""
++function glorys_sea_ice_drift_split!(days; settings, set_names, top_depth, grid_date = first(days))
++    isempty(days) && return @info "GLORYS ice drift split: no days"
++    region = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++    grid, _, _ = glorys_grid(region, first(glorys_periods([grid_date])); dataset = GLORYSDaily())
++    within = within_model_domain(grid)
++    sets   = [region_masks(grid; set, within) for set in set_names]
++    for regions in sets
++        save_dataset_regions("GLORYS", "sea_ice_drift_split", regions, grid;
++                             settings = (; sea_ice_file_settings(settings)..., top_depth = Float64(top_depth)))
++    end
++    area   = cell_areas(grid)
++    Nx, Ny = size(grid)[1:2]
++
++    for date in Date.(days)
++        todo = [s for (s, regions) in enumerate(sets)
++                if !isfile(period_file("GLORYS", "sea_ice_drift_split", regions.set, string(date)))]
++        isempty(todo) && continue
++        read_on_grid(name) = (v = read_glorys(name, GLORYSDaily(), region; date);
++                              size(v.data)[1:2] == (Nx, Ny) || error("GLORYS's $name ($(size(v.data))) is not on the grid of its deptho ($Nx × $Ny)");
++                              v)
++        ℵ  = read_on_grid(:sea_ice_concentration).data
++        uᵢ = read_on_grid(:sea_ice_u_velocity).data
++        vᵢ = read_on_grid(:sea_ice_v_velocity).data
++        u3 = read_on_grid(:u_velocity)
++        v3 = read_on_grid(:v_velocity)
++        uₒ, vₒ = u3.data[:, :, 1], v3.data[:, :, 1]
++        uₜ, vₜ = glorys_top_mean(u3.data, u3.depth, top_depth), glorys_top_mean(v3.data, v3.depth, top_depth)
++        for s in todo
++            regions = sets[s]
++            top_level = sea_ice_drift_split(area, ℵ, uᵢ, vᵢ, uₒ, vₒ, regions; settings...)
++            top_cell  = sea_ice_drift_split(area, ℵ, uᵢ, vᵢ, uₜ, vₜ, regions; settings...)
++            result = (; top_level..., current_along_top_cell = top_cell.current_along,
++                        slip_along_top_cell = top_cell.slip_along, current_speed_top_cell = top_cell.current_speed,
++                        slip_speed_top_cell = top_cell.slip_speed)
++            save_dataset_period("GLORYS", "sea_ice_drift_split", regions.set, string(date), [result]; dates = [date])
++        end
++        @info "GLORYS ice drift split: $date"
++    end
++end
+-- 
+2.43.0
+
