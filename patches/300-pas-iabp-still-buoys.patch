@@ -1,0 +1,65 @@
+From 9805e88caf36ca55e2bf89f5df789747e5b43d3d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 14:02:17 -0500
+Subject: [PATCH] 300: iabp_drift.jl leaves out buoy-days whose position did
+ not move (repeated positions)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+18 Dec: a buoy at 0.0 cm/s for 6 days in EEUR, and WEUR buoys at 7.7 cm/s against 16–19 in both models. A buoy that
+moves less than ~1e-4° (~10 m) over a day holds a repeated position (no data, fill, or on land); the count left out
+is printed.
+---
+ analysis/iabp_drift.jl | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/analysis/iabp_drift.jl b/analysis/iabp_drift.jl
+index efb42e9..bdcdea3 100644
+--- a/analysis/iabp_drift.jl
++++ b/analysis/iabp_drift.jl
+@@ -13,8 +13,8 @@
+ #   model    |daily mean of uᵢ, vᵢ| at the model cell nearest the midpoint (cell centres; the speed does not depend on
+ #            the grid's directions)
+ #   GLORYS   |daily mean of usi, vsi| at its nearest point (its daily files over the domain-wide box, as the drift split)
+-# Kept: buoy-days with ice in both models there (ℵ and siconc > extent_threshold) and a buoy speed below 1.5 m/s (a bad
+-# position otherwise). Each buoy-day is counted in the PAN region of its model cell.
++# Kept: buoy-days with ice in both models there (ℵ and siconc > extent_threshold), a buoy speed below 1.5 m/s (a bad
++# position otherwise) and a buoy that moved (more than ~10 m over the day: a repeated position otherwise). Each buoy-day is counted in the PAN region of its model cell.
+ #
+ # Writes iabp_drift_<set>.md (figure folder): per region, the number of buoy-days and buoys, mean speeds (cm/s) of the
+ # buoys, the model and GLORYS, and model / buoys, GLORYS / buoys; and iabp_drift_pairs.csv (diagnostics folder): every
+@@ -42,6 +42,8 @@ isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: ru
+ const iabp_earth_radius = 6.371e6
+ const iabp_max_speed = 1.5            # m/s
+ const iabp_max_offset = Hour(3)       # the position used for 00:00 must be this close to it
++const iabp_still_degrees = 1e-4      # ~10 m: a buoy that moves less over a day holds a repeated position
++iabp_still = Ref(0)
+ 
+ # ## The buoys' positions (Level 1, one file per year)
+ 
+@@ -240,6 +242,12 @@ jldopen(sea_ice_output_file) do file
+             north = iabp_earth_radius * deg2rad(b[2] - a[2]) / Δt
+             buoy_speed = hypot(east, north)
+             buoy_speed < iabp_max_speed || continue
++            # A buoy whose position does not change over the day (to ~10 m) holds a repeated position (no data, the
++            # 3-hourly product's fill, or a buoy on land): left out (18 Dec: a buoy at 0.0 cm/s for 6 days in EEUR)
++            if abs(b[2] - a[2]) < iabp_still_degrees && abs(Δλ) * cosd(φm) < iabp_still_degrees
++                iabp_still[] += 1
++                continue
++            end
+             cell = iabp_nearest_cell(iabp_xyz, λm, φm)
+             (isfinite(ℵ[cell]) && ℵ[cell] > iabp_threshold) || continue
+             isnothing(glorys) && (glorys = (; ℵ = read_glorys(:sea_ice_concentration, GLORYSDaily(), iabp_region; date = day),
+@@ -254,7 +262,7 @@ jldopen(sea_ice_output_file) do file
+         end
+     end
+ end
+-@info "IABP: $(length(iabp_pairs)) buoy-days kept, $(length(unique(p.buoy for p in iabp_pairs))) buoys"
++@info "IABP: $(length(iabp_pairs)) buoy-days kept, $(length(unique(p.buoy for p in iabp_pairs))) buoys; $(iabp_still[]) buoy-days left out for a position that did not move"
+ isempty(iabp_pairs) && error("No buoy-day kept: check the IABP file and the run's days")
+ 
+ # ## Files and tables
+-- 
+2.43.0
+
