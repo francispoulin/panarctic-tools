@@ -1,0 +1,300 @@
+From 43068ac0ade8ae2c3a6132006a48428c9396518e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 14:50:33 -0500
+Subject: [PATCH] 301: [sea_ice] basal_stress option, no-basal-stress twin,
+ landfast diagnostics
+
+NumericalEarth's sea_ice_dynamics switches on Lemieux's landfast basal stress by default (found 18 Dec), which
+LIM2/GLORYS12 do not have. [sea_ice] basal_stress = "lemieux" (default, unchanged) or "none"; logged at startup.
+config_sep2005_15km_nz50_ice_ref_nobasal.toml: twin of _ice_ref without it. analysis/landfast_diagnostics.jl: per
+region and month, ice / shallow (< 30 m) / grounded / still (< 0.5 cm/s) areas and mean speeds, model vs GLORYS.
+---
+ analysis/landfast_diagnostics.jl              | 161 ++++++++++++++++++
+ config_sep2005_15km_nz50_ice_ref_nobasal.toml |  76 +++++++++
+ panarctic.jl                                  |   9 +-
+ 3 files changed, 245 insertions(+), 1 deletion(-)
+ create mode 100644 analysis/landfast_diagnostics.jl
+ create mode 100644 config_sep2005_15km_nz50_ice_ref_nobasal.toml
+
+diff --git a/analysis/landfast_diagnostics.jl b/analysis/landfast_diagnostics.jl
+new file mode 100644
+index 0000000..b327fc2
+--- /dev/null
++++ b/analysis/landfast_diagnostics.jl
+@@ -0,0 +1,161 @@
++# Where the landfast basal stress acts in a run, and what the ice does there, against GLORYS (which has none: LIM2),
++# by region (claude/sea-ice-investigation-plan.md, 18 Dec: NumericalEarth's sea_ice_dynamics switches on Lemieux's basal
++# stress by default, so all our runs have it).
++#
++#   julia --project=. analysis/landfast_diagnostics.jl [config.toml]
++#
++# For every daily mean, over the cells with ice (ℵ > extent_threshold):
++#   grounded     (model) the basal stress is on: H < 30 m and h > H ℵ / k₁ (ClimaSeaIce's LandfastBasalStress with
++#                NumericalEarth's defaults k₁ = 8, k₂ = 15, C = 20; from the daily means of h and ℵ, so approximate)
++#   shallow      water shallower than 30 m (each model's own sea floor): where grounding is possible at all
++#   stationary   daily mean ice speed below 0.5 cm/s
++# and, per region, the areas (10³ km²) and area-weighted mean speeds (cm/s) of the model in grounded, shallow and deep
++# ice, and of GLORYS in shallow and deep ice. GLORYS from its daily siconc, usi, vsi over the domain-wide box (as the
++# drift split), on its own cells and sea floor.
++# Writes landfast_<set>.md (figure folder): by month and over the run, means of the daily values. CPU.
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../domain.jl")
++include("../diagnostics/ocean_content.jl")
++include("../diagnostics/ts_profiles.jl")
++include("../diagnostics/sea_ice.jl")
++include("../diagnostics/sea_ice_transport.jl")
++include("../diagnostics/sea_ice_drift_split.jl")
++include("../diagnostics/surface_heat.jl")
++include("../validation/glorys.jl")
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Dates, JLD2, Printf
++
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: run panarctic.jl $config_file first")
++
++const landfast_k₁ = 8.0
++const landfast_k₂ = 15.0
++const landfast_C  = 20.0
++const landfast_H  = 30.0      # m: no grounding in deeper water
++const landfast_still = 0.005  # m/s
++
++landfast_threshold = sea_ice_settings(validation).extent_threshold
++landfast_basal = get(get(config, "sea_ice", Dict()), "basal_stress", "lemieux")
++@info "Run's basal stress: $landfast_basal"
++
++# The model's grid, cells and sea floor
++landfast_grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++landfast_Nx, landfast_Ny = size(landfast_grid)[1:2]
++landfast_area = cell_areas(landfast_grid)
++landfast_depth = Float64.(-Array(landfast_grid.immersed_boundary.bottom_height[1:landfast_Nx, 1:landfast_Ny, 1]))
++landfast_sets = [region_masks(landfast_grid; set) for set in region_set_names(validation)]
++
++# GLORYS's cells and sea floor over the domain-wide box, its regions inside the model domain
++landfast_keys, landfast_times = jldopen(sea_ice_output_file) do file
++    keys_ = sort(filter(!=("serialized"), keys(file["timeseries/t"])), by = s -> parse(Int, s))
++    keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
++end
++config["output"]["average_hours"] == 24 || error("landfast_diagnostics.jl expects daily averages")
++landfast_start = DateTime(config["time"]["start_date"])
++landfast_average_of_day = Dict(Date(landfast_start + Millisecond(round(Int, 1000 * t)) - Day(1)) => n
++                               for (n, t) in enumerate(landfast_times) if t > 0)
++landfast_days = sort(collect(keys(landfast_average_of_day)))
++
++landfast_region = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++landfast_glorys_grid, _, _ = glorys_grid(landfast_region, first(landfast_days); dataset = GLORYSDaily())
++landfast_gNx, landfast_gNy = size(landfast_glorys_grid)[1:2]
++landfast_glorys_area = cell_areas(landfast_glorys_grid)
++landfast_glorys_depth = Float64.(-Array(landfast_glorys_grid.immersed_boundary.bottom_height[1:landfast_gNx, 1:landfast_gNy, 1]))
++landfast_glorys_within = within_model_domain(landfast_glorys_grid)
++landfast_glorys_sets = [region_masks(landfast_glorys_grid; set, within = landfast_glorys_within)
++                        for set in region_set_names(validation)]
++
++# Sums of one day for one region set: areas (m²) and area × speed (m³/s), per region
++const landfast_quantities = (:ice, :grounded, :shallow, :deep, :still,
++                             :glorys_ice, :glorys_shallow, :glorys_deep, :glorys_still)
++
++function landfast_day(regions, glorys_regions, h, ℵ, speed, gℵ, gspeed)
++    R = length(regions.codes)
++    areas  = Dict(q => zeros(R) for q in landfast_quantities)
++    speeds = Dict(q => zeros(R) for q in landfast_quantities)
++    finite(x) = isfinite(x) ? x : 0.0
++    ice = (finite.(ℵ) .> landfast_threshold) .& isfinite.(speed)
++    δh = max.(0, finite.(h) .- landfast_depth .* finite.(ℵ) ./ landfast_k₁)
++    grounded = ice .& (landfast_depth .< landfast_H) .& (δh .> 0)
++    shallow = ice .& (landfast_depth .< landfast_H)
++    gice = (finite.(gℵ) .> landfast_threshold) .& isfinite.(gspeed)
++    masks = (; ice, grounded, shallow, deep = ice .& .!shallow, still = ice .& (finite.(speed) .< landfast_still),
++               glorys_ice = gice, glorys_shallow = gice .& (landfast_glorys_depth .< landfast_H),
++               glorys_deep = gice .& (landfast_glorys_depth .≥ landfast_H),
++               glorys_still = gice .& (finite.(gspeed) .< landfast_still))
++    for (r, code) in enumerate(regions.codes)
++        for q in landfast_quantities
++            glorys = startswith(string(q), "glorys")
++            cells = getfield(masks, q) .& (glorys ? glorys_regions.masks[code] : regions.masks[code])
++            a = glorys ? landfast_glorys_area : landfast_area
++            s = glorys ? gspeed : speed
++            areas[q][r]  = sum(a[cells]; init = 0.0)
++            speeds[q][r] = sum(a[cells] .* s[cells]; init = 0.0)
++        end
++    end
++    return areas, speeds
++end
++
++# ## Every day
++
++landfast_results = [Any[] for _ in landfast_sets]
++jldopen(sea_ice_output_file) do file
++    for day in landfast_days
++        n = landfast_average_of_day[day]
++        saved(name) = file["timeseries/$name/$(landfast_keys[n])"]
++        h = saved_centres(saved("h"), landfast_Nx, landfast_Ny)
++        ℵ = saved_centres(saved("ℵ"), landfast_Nx, landfast_Ny)
++        speed = saved_ice_speed(saved("uᵢ"), saved("vᵢ"), landfast_Nx, landfast_Ny)
++        glorys(name) = (v = read_glorys(name, GLORYSDaily(), landfast_region; date = day);
++                        size(v.data) == (landfast_gNx, landfast_gNy) || error("GLORYS's $name is not on its deptho grid");
++                        v.data)
++        gℵ = glorys(:sea_ice_concentration)
++        gspeed = hypot.(glorys(:sea_ice_u_velocity), glorys(:sea_ice_v_velocity))
++        for (s, regions) in enumerate(landfast_sets)
++            push!(landfast_results[s], landfast_day(regions, landfast_glorys_sets[s], h, ℵ, speed, gℵ, gspeed))
++        end
++        @info "Landfast diagnostics: $day"
++    end
++end
++
++# ## Tables
++
++landfast_month(d) = Date(year(d), month(d))
++for (s, regions) in enumerate(landfast_sets)
++    results = landfast_results[s]
++    T = length(results)
++    months = unique(landfast_month.(landfast_days))
++    spans = [(Dates.format(m, "yyyy-mm"), findall(d -> landfast_month(d) == m, landfast_days)) for m in months]
++    length(spans) > 1 && push!(spans, ("Whole run", collect(1:T)))
++
++    io = IOBuffer()
++    println(io, "# Landfast basal stress: where it acts and what the ice does, $experiment (basal stress: $landfast_basal), ",
++            "$(regions.set) regions\n")
++    println(io, "Means of the daily values. Areas in 10³ km² over the cells with ice; grounded: H < $(Int(landfast_H)) m ",
++            "and h > H ℵ / $(Int(landfast_k₁)) (the model's daily means); shallow: H < $(Int(landfast_H)) m; still: daily ",
++            "mean speed < $(100 * landfast_still) cm/s. Speeds: area-weighted means, cm/s. Model / GLORYS.\n")
++    for (label, span) in spans
++        @printf(io, "## %s (%s to %s)\n\n", label, first(landfast_days[span]), last(landfast_days[span]) + Day(1))
++        println(io, "| Region | Ice area | Shallow ice area | Grounded (model) | Still ice area | Speed shallow | Speed deep | Speed grounded (model) |")
++        println(io, "|---|---|---|---|---|---|---|---|")
++        for (r, code) in enumerate(regions.codes)
++            area(q) = sum(results[t][1][q][r] for t in span) / length(span) / 1e9
++            speed(q) = (a = sum(results[t][1][q][r] for t in span); a > 0 ? 100 * sum(results[t][2][q][r] for t in span) / a : NaN)
++            (area(:ice) > 0 || area(:glorys_ice) > 0) || continue
++            grounded_share = area(:ice) > 0 ? 100 * area(:grounded) / area(:ice) : 0.0
++            @printf(io, "| %s %s | %.0f / %.0f | %.0f / %.0f | %.0f (%.0f %%) | %.0f / %.0f | %.1f / %.1f | %.1f / %.1f | %.1f |\n",
++                    code, regions.names[r], area(:ice), area(:glorys_ice), area(:shallow), area(:glorys_shallow),
++                    area(:grounded), grounded_share, area(:still), area(:glorys_still), speed(:shallow),
++                    speed(:glorys_shallow), speed(:deep), speed(:glorys_deep), speed(:grounded))
++        end
++        println(io)
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figure_dir, "landfast_$(lowercase(regions.set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+diff --git a/config_sep2005_15km_nz50_ice_ref_nobasal.toml b/config_sep2005_15km_nz50_ice_ref_nobasal.toml
+new file mode 100644
+index 0000000..0f09c8d
+--- /dev/null
++++ b/config_sep2005_15km_nz50_ice_ref_nobasal.toml
+@@ -0,0 +1,76 @@
++# Twin of the reference run (NEMO TKE glorys12, CORE over open water and over ice, CCSM3 albedo) without the landfast
++# basal stress that NumericalEarth's sea_ice_dynamics switches on by default (found 18 Dec; LIM2, hence GLORYS12, has
++# none). Only [sea_ice] basal_stress and the experiment name differ from config_sep2005_15km_nz50_ice_ref.toml.
++# Prediction (claude/sea-ice-investigation-plan.md): basin speeds unchanged, coastal Kara/Laptev/CAA ice faster.
++# Starts without the ice on land cells (patch 271).
++#
++# Run with:  julia --project=. panarctic.jl config_sep2005_15km_nz50_ice_ref_nobasal.toml
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_nz50_ice_ref_nobasal"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++vertical_mixing_closure = "NEMO"       # NEMO's TKE scheme, GLORYS12's (as the reference hindcast; the control used CATKE)
++nemo_parameters         = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults (nemo_tke_presets.jl)
++air_sea_fluxes          = "core"       # CORE bulk formulae over open water (as the reference hindcast and GLORYS12)
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++basal_stress = "none"             # no landfast basal stress (LIM2/GLORYS12 have none; the base has NumericalEarth's Lemieux default)
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/panarctic.jl b/panarctic.jl
+index 9a5a3de..acb2d8b 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -126,6 +126,8 @@ child = ocean.model.child   # the regional ocean model; ocean.model also holds t
+ #                                       melting ice and snow and for thin ice, closer to LIM2's state-dependent albedo
+ #   conduction_factor = "none"          conduction through the mean snow and ice thickness, or "lim2": LIM2's sub-grid
+ #                                       factor G(hₑ) (sea_ice_conduction_factor.jl) [LIM2 has it]
++#   basal_stress = "lemieux"            NumericalEarth's default landfast basal stress (Lemieux et al. 2015: ice grounded
++#                                       where thicker than H ℵ / 8 in water shallower than 30 m), or "none" [LIM2: none]
+ ice_salinity               = get(sea_ice_settings, "ice_salinity", 4)
+ ice_ocean_drag_coefficient = get(sea_ice_settings, "ice_ocean_drag_coefficient", 5.5e-3)
+ ice_compressive_strength   = get(sea_ice_settings, "ice_compressive_strength", 27500)
+@@ -138,10 +140,15 @@ albedo in ("constant", "ccsm3") || error("[sea_ice] albedo must be \"constant\"
+ conduction_factor          = get(sea_ice_settings, "conduction_factor", "none")
+ conduction_factor in ("none", "lim2") ||
+     error("[sea_ice] conduction_factor must be \"none\" or \"lim2\", not \"$conduction_factor\"")
++basal_stress_setting       = get(sea_ice_settings, "basal_stress", "lemieux")
++basal_stress_setting in ("lemieux", "none") ||
++    error("[sea_ice] basal_stress must be \"lemieux\" or \"none\", not \"$basal_stress_setting\"")
++basal_stress_kw = basal_stress_setting == "none" ? (; basal_stress = nothing) : (;)   # "lemieux": NumericalEarth's default
+ 
+ dynamics = sea_ice_dynamics(child.grid, ocean; sea_ice_ocean_drag_coefficient = ice_ocean_drag_coefficient,
+                             rheology = ElastoViscoPlasticRheology(; ice_compressive_strength, minimum_plastic_stress),
+-                            solver = SplitExplicitSolver(child.grid; substeps = evp_substeps))
++                            solver = SplitExplicitSolver(child.grid; substeps = evp_substeps), basal_stress_kw...)
++@info "Sea ice: basal (landfast) stress $(basal_stress_setting == "none" ? "off" : "on (Lemieux, NumericalEarth's default)")"
+ 
+ # The ice slides down the slope of the sea surface (−g∇η). [sea_ice] ocean_surface_tilt:
+ #   "total"    NumericalEarth's: the ocean's η, which with [atmosphere] pressure = true includes the inverse-barometer
+-- 
+2.43.0
+
