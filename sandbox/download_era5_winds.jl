@@ -2,7 +2,7 @@
 # PanArcticShenanigans' analysis/wind_stress_over_ice.jl (patch 292) and a possible ERA5-wind twin. Month by month and
 # variable by variable, so a stopped download resumes where it stopped (existing files are skipped).
 #
-# Needs CDS credentials in ~/.cdsapirc and CopernicusClimateDataStore, which PanArcticShenanigans does not list: run it in
+# Needs CDS credentials (CDSAPI_URL and CDSAPI_KEY in the environment, or ~/.cdsapirc) and CopernicusClimateDataStore, which PanArcticShenanigans does not list: run it in
 # NumericalEarth's test environment, after `ocean_setup` (so the files go to NUMERICALEARTH_DATA_DIRECTORY/ERA5):
 #
 #   cd /mnt/autofs/bow.math/scratch/fpoulin/software/NumericalEarth.jl
@@ -18,7 +18,11 @@ import Downloads
 
 haskey(ENV, "NUMERICALEARTH_DATA_DIRECTORY") ||
     error("NUMERICALEARTH_DATA_DIRECTORY is not set: run ocean_setup first (else the files go into the Julia depot)")
-isfile(joinpath(homedir(), ".cdsapirc")) || error("No ~/.cdsapirc: set up the CDS credentials first")
+# CopernicusClimateDataStore's read_cds_credentials: CDSAPI_URL and CDSAPI_KEY, else ~/.cdsapirc, else
+# ~/.config/era5cli/cds_key.txt (CDS, the Climate Data Store: not the Copernicus Marine login used for GLORYS)
+(haskey(ENV, "CDSAPI_URL") && haskey(ENV, "CDSAPI_KEY")) || isfile(joinpath(homedir(), ".cdsapirc")) ||
+    isfile(joinpath(homedir(), ".config", "era5cli", "cds_key.txt")) ||
+    error("No CDS credentials: set CDSAPI_URL and CDSAPI_KEY, or write ~/.cdsapirc")
 length(ARGS) == 2 || error("Usage: download_era5_winds.jl <first day> <last day, not included>, e.g. 2005-09-01 2005-11-01")
 
 era5_wind_region = BoundingBox(longitude = (-180, 180), latitude = (43, 90))
