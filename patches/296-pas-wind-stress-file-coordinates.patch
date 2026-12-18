@@ -1,0 +1,103 @@
+From 5d07f1267ccfdf2f121b15cdab1b45aa771b58b2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 13:26:20 -0500
+Subject: [PATCH] 296: wind_stress_over_ice.jl reads the winds from the NetCDF
+ files with their own coordinates
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+NumericalEarth's ERA5 Field over longitude (−180, 180) has its grid at (−360, 0) while the data start at −180: a 180°
+shift, which swapped e.g. the Barents and Beaufort winds in 292's table (checked 18 Dec: Field at 40°E, 75°N = file
+at −140°E). Both JRA55 and ERA5 are now read with NCDatasets and their own longitudes and latitudes; the native grids
+are printed once.
+---
+ analysis/wind_stress_over_ice.jl | 46 ++++++++++++++++++++++----------
+ 1 file changed, 32 insertions(+), 14 deletions(-)
+
+diff --git a/analysis/wind_stress_over_ice.jl b/analysis/wind_stress_over_ice.jl
+index b8c19d4..43c354f 100644
+--- a/analysis/wind_stress_over_ice.jl
++++ b/analysis/wind_stress_over_ice.jl
+@@ -6,7 +6,7 @@
+ #
+ # For every daily mean of the run: the model's ice concentration (arctic_sea_ice.jld2) and, at the same 8 times of the
+ # day (00, 03, …, 21 UTC; JRA55-do's 3-hourly instantaneous winds), each reanalysis's 10 m wind taken at the model's
+-# cell centres (nearest point of its native grid). Over the cells with ice (ℵ > extent_threshold), area-weighted means of
++# cell centres (nearest point of the file's own grid). Over the cells with ice (ℵ > extent_threshold), area-weighted means of
+ #   jra55_stress, era5_stress   ρₐ C |U|² with ρₐ = 1.225 kg/m³, C = 1.63e-3 (CORE's air–ice): N/m², daily mean of the 8
+ #   jra55_speed,  era5_speed    |U|, m/s
+ # Neutral, constant coefficient, the wind not relative to the ice: the forcings compared, not the model's stress.
+@@ -23,9 +23,9 @@ include("../diagnostics/sea_ice.jl")
+ 
+ using Oceananigans
+ using Oceananigans.OutputReaders: OnDisk
+-using Oceananigans.Grids: λnode, φnode, λnodes, φnodes
++using Oceananigans.Grids: λnode, φnode
+ using NumericalEarth
+-using NumericalEarth.DataWrangling: Metadatum, BoundingBox, metadata_path
++using NumericalEarth.DataWrangling: Metadatum, BoundingBox, metadata_path, NCDatasets
+ using NumericalEarth.DataWrangling.ERA5: ERA5HourlySingleLevel
+ using Dates, JLD2, Printf
+ 
+@@ -56,28 +56,46 @@ wind_stress_start = DateTime(config["time"]["start_date"])
+ wind_stress_days = [wind_stress_start + Millisecond(round(Int, 1000 * wind_stress_times[n])) - Day(1)
+                     for n in wind_stress_averages]
+ 
+-# A reanalysis's 10 m wind at one time, at the model's cell centres: the nearest point of its native grid (regular in
+-# longitude; the nearest latitude). The index map is built once per dataset.
++# A reanalysis's 10 m wind at one time, at the model's cell centres: the nearest point of the file's own longitudes
++# (regular) and latitudes. Read from the NetCDF file directly, with the file's coordinates: NumericalEarth's ERA5 Field
++# over longitude (−180, 180) has its grid at (−360, 0) while the data run from −180, a 180° shift (18 Dec; patch 296).
++# The index map is built once per dataset.
+ wind_stress_maps = Dict{String, Any}()
++wind_stress_netcdf_names = Dict(("jra55", :eastward_velocity) => "uas", ("jra55", :northward_velocity) => "vas",
++                                ("era5", :eastward_velocity) => "u10", ("era5", :northward_velocity) => "v10")
+ 
+-function wind_stress_native(name, dataset, date, region)
++function wind_stress_read(label, name, dataset, date, region)
+     md = region === nothing ? Metadatum(name; dataset, date, dir_kw...) : Metadatum(name; dataset, date, region)
+-    isfile(metadata_path(md)) || error("No $(metadata_path(md)): download it first (ERA5: panarctic-tools/sandbox/download_era5_winds.jl)")
+-    return Field(md; inpainting = nothing)
++    path = metadata_path(md)
++    isfile(path) || error("No $path: download it first (ERA5: panarctic-tools/sandbox/download_era5_winds.jl)")
++    ds = NCDatasets.Dataset(path)
++    coordinate(names) = (k = findfirst(n -> haskey(ds, n), names); isnothing(k) && error("No $(names) in $path"); names[k])
++    λs = Float64.(ds[coordinate(("longitude", "lon"))][:])
++    φs = Float64.(ds[coordinate(("latitude", "lat"))][:])
++    var = ds[wind_stress_netcdf_names[(label, name)]]
++    dims = NCDatasets.dimnames(var)
++    (startswith(dims[1], "lon") && startswith(dims[2], "lat")) || error("Unexpected dimensions $dims in $path")
++    t = 1
++    if ndims(var) == 3 && size(var, 3) > 1
++        times = ds[dims[3]][:]
++        t = findfirst(==(date), times)
++        isnothing(t) && error("$date is not in $path")
++    end
++    data = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, t] : var[:, :], NaN))
++    close(ds)
++    return λs, φs, data
+ end
+ 
+ function wind_stress_at_cells(label, name, dataset, date, region)
+-    field = wind_stress_native(name, dataset, date, region)
+-    data = Float64.(interior(field, :, :, 1))
++    λs, φs, data = wind_stress_read(label, name, dataset, date, region)
+     if !haskey(wind_stress_maps, label)
+-        λs = collect(λnodes(field.grid, Center()))
+-        φs = collect(φnodes(field.grid, Center()))
+         Δλ = λs[2] - λs[1]
++        isapprox(length(λs) * Δλ, 360; atol = Δλ) || error("$label: longitudes do not go round the globe")
+         is = [mod(round(Int, (λ - λs[1]) / Δλ), length(λs)) + 1 for λ in wind_stress_λ]
+         js = [argmin(abs.(φs .- φ)) for φ in wind_stress_φ]
+         wind_stress_maps[label] = (is, js)
+-        @info @sprintf("%s: native grid %d × %d, %.3f° in longitude, latitudes %.2f to %.2f", label, length(λs),
+-                       length(φs), Δλ, minimum(φs), maximum(φs))
++        @info @sprintf("%s: file grid %d × %d, longitudes %.3f to %.3f (%.4f°), latitudes %.2f to %.2f", label,
++                       length(λs), length(φs), first(λs), last(λs), Δλ, minimum(φs), maximum(φs))
+     end
+     is, js = wind_stress_maps[label]
+     return [data[is[c], js[c]] for c in CartesianIndices(is)]
+-- 
+2.43.0
+
