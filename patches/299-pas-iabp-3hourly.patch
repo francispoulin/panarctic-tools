@@ -1,0 +1,146 @@
+From 26e0562096ca9094e27784083ec508652e4b656e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 13:55:41 -0500
+Subject: [PATCH] =?UTF-8?q?299:=20iabp=5Fdrift.jl=20reads=20IABP's=203-hou?=
+ =?UTF-8?q?rly=20product=20(one=20CSV=20per=20buoy,=201979=E2=80=932016)?=
+ =?UTF-8?q?=20before=20Level=201?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Level 1 has 3 buoys for Sep–Oct 2005 (18 Dec); the 3-hourly product lists 58 buoy files for 2005. Positions at
+00, 03, …, 21 UTC from Year and DOY; downloaded once into <validation_dir>/IABP/raw/3hourly/<year>. Level 1 is kept for
+years after 2016.
+---
+ analysis/iabp_drift.jl | 104 ++++++++++++++++++++++++++++++++---------
+ 1 file changed, 81 insertions(+), 23 deletions(-)
+
+diff --git a/analysis/iabp_drift.jl b/analysis/iabp_drift.jl
+index bf4c82a..efb42e9 100644
+--- a/analysis/iabp_drift.jl
++++ b/analysis/iabp_drift.jl
+@@ -4,8 +4,9 @@
+ #
+ #   julia --project=. analysis/iabp_drift.jl [config.toml]
+ #
+-# Buoys: IABP Level 1 data (https://iabp.apl.uw.edu/LEVEL1_BASIC_Download.html; columns BuoyID, Year, Month, Day, Hour,
+-# Min, Sec, Lat, Lon, …), one file per year, downloaded once into <validation_dir>/IABP/raw. For every buoy and every day
++# Buoys: IABP's 3-hourly product up to 2016 (one CSV per buoy; iabp_3hourly_files), Level 1 after
++# (https://iabp.apl.uw.edu/LEVEL1_BASIC_Download.html, one file per year); downloaded once into
++# <validation_dir>/IABP/raw. For every buoy and every day
+ # of the run: the displacement between its positions closest to 00:00 of that day and of the next (each within 3 h),
+ # divided by the time between them: the buoy's mean drift over the day (great circle, small steps), placed at the
+ # midpoint. This is what the daily means of the ice velocity hold, so the speeds compare like for like:
+@@ -75,31 +76,88 @@ function iabp_year_file(year)
+     return file
+ end
+ 
+-# Positions of every buoy between `first_time` and `last_time`: Dict(buoy => (times, lat, lon)), sorted in time
++# The IABP 3-hourly product (positions at 00, 03, …, 21 UTC, one CSV per buoy and year, 1979–2016;
++# https://iabp.apl.uw.edu/Data_Products/BUOY_DATA/3HOURLY_DATA/<year>/; columns BuoyID, Year, Hour, DOY, Lat, Lon, …):
++# far more buoys than Level 1 for the early years (2005: 58 files vs 3 buoys in Level 1, 18 Dec). Downloaded once into
++# <validation_dir>/IABP/raw/3hourly/<year>.
++function iabp_download(url, path)
++    for attempt in 1:3
++        try
++            Downloads.download(url, path * ".download")
++            mv(path * ".download", path; force = true)
++            return path
++        catch err
++            attempt == 3 && rethrow()
++            @warn "IABP download of $url failed (attempt $attempt), retrying in 30 s" err
++            sleep(30)
++        end
++    end
++end
++
++function iabp_3hourly_files(year)
++    dir = mkpath(joinpath(validation_dir, "IABP", "raw", "3hourly", string(year)))
++    base = "https://iabp.apl.uw.edu/Data_Products/BUOY_DATA/3HOURLY_DATA/$year/"
++    index = joinpath(dir, "index.html")
++    isfile(index) || iabp_download(base, index)
++    names = unique(m.captures[1] for m in eachmatch(r"href=\"([0-9]+\.csv)\"", read(index, String)))
++    isempty(names) && error("No buoy files listed in $index")
++    files = String[]
++    for name in names
++        file = joinpath(dir, name)
++        isfile(file) || iabp_download(base * name, file)
++        push!(files, file)
++    end
++    @info "IABP 3-hourly $year: $(length(files)) buoy files in $dir"
++    return files
++end
++
++# Positions of every buoy between `first_time` and `last_time`: Dict(buoy => (times, lat, lon)), sorted in time.
++# The 3-hourly product up to 2016, Level 1 after.
+ function iabp_positions(first_time, last_time)
+     positions = Dict{String, Tuple{Vector{DateTime}, Vector{Float64}, Vector{Float64}}}()
++    keep!(buoy, time, lat, lon) = begin
++        (60 ≤ lat ≤ 90 && -360 ≤ lon ≤ 360) || return
++        first_time - Day(1) ≤ time ≤ last_time + Day(1) || return
++        times, lats, lons = get!(positions, buoy, (DateTime[], Float64[], Float64[]))
++        push!(times, time); push!(lats, lat); push!(lons, lon)
++    end
+     for year in Dates.year(first_time):Dates.year(last_time)
+-        path = iabp_year_file(year)
+-        header = nothing
+-        for line in eachline(path)
+-            fields = strip.(split(line, ','))
+-            if isnothing(header)
+-                # the header has "Min" on the web page and "Minute" in the 2005 file (18 Dec): accept both
+-                header = Dict((name == "Minute" ? "Min" : name) => k for (k, name) in enumerate(fields))
+-                all(haskey(header, c) for c in ("BuoyID", "Year", "Month", "Day", "Hour", "Min", "Lat", "Lon")) ||
+-                    error("Unexpected IABP header in $path: $line")
+-                continue
++        if year ≤ 2016
++            for path in iabp_3hourly_files(year)
++                header = nothing
++                for line in eachline(path)
++                    fields = strip.(split(line, ','))
++                    if isnothing(header)
++                        header = Dict(name => k for (k, name) in enumerate(fields))
++                        all(haskey(header, c) for c in ("BuoyID", "Year", "DOY", "Lat", "Lon")) ||
++                            error("Unexpected IABP 3-hourly header in $path: $line")
++                        continue
++                    end
++                    length(fields) < length(header) && continue
++                    y, doy, lat, lon = (tryparse(Float64, fields[header[c]]) for c in ("Year", "DOY", "Lat", "Lon"))
++                    any(isnothing, (y, doy, lat, lon)) && continue
++                    time = DateTime(Int(y)) + Millisecond(round(Int, (doy - 1) * 86_400_000))
++                    keep!(fields[header["BuoyID"]], time, lat, lon)
++                end
++            end
++        else
++            path = iabp_year_file(year)
++            header = nothing
++            for line in eachline(path)
++                fields = strip.(split(line, ','))
++                if isnothing(header)
++                    # "Min" on the web page, "Minute" in the files (18 Dec): accept both
++                    header = Dict((name == "Minute" ? "Min" : name) => k for (k, name) in enumerate(fields))
++                    all(haskey(header, c) for c in ("BuoyID", "Year", "Month", "Day", "Hour", "Min", "Lat", "Lon")) ||
++                        error("Unexpected IABP header in $path: $line")
++                    continue
++                end
++                length(fields) < length(header) && continue
++                parts = [tryparse(Float64, fields[header[c]]) for c in ("Year", "Month", "Day", "Hour", "Min", "Lat", "Lon")]
++                any(isnothing, parts) && continue
++                y, mo, d, h, mi, lat, lon = parts
++                keep!(fields[header["BuoyID"]], DateTime(Int(y), Int(mo), Int(d), Int(h), Int(mi)), lat, lon)
+             end
+-            length(fields) < length(header) && continue
+-            value(c) = tryparse(Float64, fields[header[c]])
+-            parts = value.(("Year", "Month", "Day", "Hour", "Min", "Lat", "Lon"))
+-            any(isnothing, parts) && continue
+-            y, mo, d, h, mi, lat, lon = parts
+-            (60 ≤ lat ≤ 90 && -360 ≤ lon ≤ 360) || continue
+-            time = DateTime(Int(y), Int(mo), Int(d), Int(h), Int(mi))
+-            first_time - Day(1) ≤ time ≤ last_time + Day(1) || continue
+-            times, lats, lons = get!(positions, fields[header["BuoyID"]], (DateTime[], Float64[], Float64[]))
+-            push!(times, time); push!(lats, lat); push!(lons, lon)
+         end
+     end
+     for (buoy, (times, lats, lons)) in positions
+-- 
+2.43.0
+
