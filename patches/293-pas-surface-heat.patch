@@ -1,0 +1,329 @@
+From bae810cd12e6df2b4cb6e751b57ab3ddf886c0ff Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 12:10:02 -0500
+Subject: [PATCH] 293: heat to lose before freezing, by region, model and
+ GLORYS (freeze-up diagnostic)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+diagnostics/surface_heat.jl: per region, per unit area, ρ₀ cₚ ∫ (T − T_f(S)) dz over the top 10, 25, 50 m (or to the
+sea floor), and T, S of the top 10 m; T_f as NEMO's eos_fzp (UNESCO). analysis/surface_heat.jl (a run's daily
+averages, z-star thicknesses as ocean_diagnostics.jl), analysis/glorys_surface_heat.jl (GLORYS's daily T, S on its own
+cells), plotting/surface_heat.jl (50 m heat by region with GLORYS, and a table on four days).
+---
+ analysis/glorys_surface_heat.jl | 35 +++++++++++++
+ analysis/surface_heat.jl        | 46 +++++++++++++++++
+ diagnostics/surface_heat.jl     | 62 +++++++++++++++++++++++
+ plotting/surface_heat.jl        | 90 +++++++++++++++++++++++++++++++++
+ validation/glorys.jl            | 36 +++++++++++++
+ 5 files changed, 269 insertions(+)
+ create mode 100644 analysis/glorys_surface_heat.jl
+ create mode 100644 analysis/surface_heat.jl
+ create mode 100644 diagnostics/surface_heat.jl
+ create mode 100644 plotting/surface_heat.jl
+
+diff --git a/analysis/glorys_surface_heat.jl b/analysis/glorys_surface_heat.jl
+new file mode 100644
+index 0000000..abffd4a
+--- /dev/null
++++ b/analysis/glorys_surface_heat.jl
+@@ -0,0 +1,35 @@
++# GLORYS's heat to lose before freezing and near-surface T and S by region (diagnostics/surface_heat.jl,
++# validation/glorys.jl glorys_surface_heat!), every day of a run (or --from up to, not including, --to), from its daily
++# 3-D T and S over the analyses' domain-wide box. Kept in <validation_dir>/GLORYS/surface_heat/<set>/<day>.jld2, shared
++# by all runs; days already there are skipped. plotting/surface_heat.jl draws it with the runs' (analysis/surface_heat.jl).
++#
++#   julia --project=. analysis/glorys_surface_heat.jl --run config.toml
++#   julia --project=. analysis/glorys_surface_heat.jl --from 2005-09-01 --to 2005-11-01
++#
++# Downloads the days of thetao and so not on disk (large). No GPU.
++
++include("../validation_config.jl")
++
++using Dates
++
++include("../domain.jl")
++include("../diagnostics/ocean_content.jl")
++include("../diagnostics/ts_profiles.jl")
++include("../diagnostics/sea_ice.jl")
++include("../diagnostics/sea_ice_transport.jl")
++include("../diagnostics/sea_ice_drift_split.jl")
++include("../diagnostics/surface_heat.jl")
++include("../validation/glorys.jl")
++
++glorys_heat_run = command_line_option("run")
++glorys_heat_days = if !isnothing(glorys_heat_run)
++    run_toml = TOML.parsefile(glorys_heat_run)
++    from, to = DateTime(run_toml["time"]["start_date"]), DateTime(run_toml["time"]["end_date"])
++    collect(Date(from):Day(1):Date(to - Millisecond(1)))
++else
++    from, to = command_line_option("from"), command_line_option("to")
++    (isnothing(from) || isnothing(to)) && error("Which days? --run config.toml, or --from and --to")
++    collect(Date(from):Day(1):Date(to) - Day(1))
++end
++
++glorys_surface_heat!(glorys_heat_days; set_names = region_set_names(validation))
+diff --git a/analysis/surface_heat.jl b/analysis/surface_heat.jl
+new file mode 100644
+index 0000000..e0c4110
+--- /dev/null
++++ b/analysis/surface_heat.jl
+@@ -0,0 +1,46 @@
++# A run's heat to lose before freezing, near-surface T and S, by region (diagnostics/surface_heat.jl), for every daily
++# average: whether the shelves freeze up late (`_ice_ref`: ~5 days in Kara and Laptev/ESS) because the upper ocean holds
++# too much heat, against GLORYS (analysis/glorys_surface_heat.jl; plotting/surface_heat.jl draws both).
++#
++#   julia --project=. analysis/surface_heat.jl [config.toml]
++#
++# Reads arctic_ocean.jld2 (T, S, η) from `output_dir`; the cell thicknesses follow the averaged free surface, as in
++# analysis/ocean_diagnostics.jl. Writes surface_heat_<set>.jld2 (diagnostics folder): heat_to_freeze (depth, region,
++# average) in J/m² for the depths of surface_heat_settings, T_top and S_top (region, average), with "dates" (each
++# average's start). CPU.
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../diagnostics/ocean_content.jl")
++include("../diagnostics/surface_heat.jl")
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Models.HydrostaticFreeSurfaceModels: update_zstar_scaling!
++using Dates, Printf
++
++surface_heat_saved = Dict(name => FieldTimeSeries(ocean_output_file, name; backend = OnDisk()) for name in ("T", "S", "η"))
++surface_heat_grid  = surface_heat_saved["T"].grid
++surface_heat_times = surface_heat_saved["T"].times
++surface_heat_averages = findall(>(0), surface_heat_times)   # the output at time 0 is the initial state
++surface_heat_sets  = [region_masks(surface_heat_grid; set) for set in region_set_names(validation)]
++
++surface_heat_results = map(surface_heat_averages) do n
++    update_zstar_scaling!(surface_heat_grid, surface_heat_saved["η"][n])
++    T, S = surface_heat_saved["T"][n], surface_heat_saved["S"][n]
++    result = [surface_heat(surface_heat_grid, T, S, regions) for regions in surface_heat_sets]
++    @info @sprintf("Surface heat %d / %d", n, last(surface_heat_averages))
++    result
++end
++
++surface_heat_window = Millisecond(round(Int, config["output"]["average_hours"] * 3600_000))
++surface_heat_dates  = [DateTime(config["time"]["start_date"]) + Millisecond(round(Int, 1000t)) - surface_heat_window
++                       for t in surface_heat_times[surface_heat_averages]]
++
++surface_heat_file(set) = joinpath(run_diagnostics_dir, "surface_heat_$(lowercase(set)).jld2")
++for (s, regions) in enumerate(surface_heat_sets)
++    save_diagnostics(surface_heat_file(regions.set), [r[s] for r in surface_heat_results], regions, surface_heat_grid;
++                     dates = surface_heat_dates, settings = surface_heat_settings,
++                     times = surface_heat_times[surface_heat_averages],
++                     average_hours = config["output"]["average_hours"])
++end
+diff --git a/diagnostics/surface_heat.jl b/diagnostics/surface_heat.jl
+new file mode 100644
+index 0000000..95d2977
+--- /dev/null
++++ b/diagnostics/surface_heat.jl
+@@ -0,0 +1,62 @@
++# The heat the upper ocean must lose before it can freeze, and its temperature and salinity near the surface, by region:
++# what sets the date of the freeze-up on the shelves (claude/sea-ice-investigation-plan.md, 18 Dec: `_ice_ref` ~5 days
++# late in Kara and Laptev/ESS against the CDR). For the model's daily averages (analysis/surface_heat.jl) and GLORYS on
++# its own grid (validation/glorys.jl glorys_surface_heat!); needs only the grid, T and S, as ocean_content.jl.
++#
++# For each region, means per unit area over its ocean columns:
++#   heat_to_freeze   ρ₀ cₚ ∫ (T − T_f(S)) dz from the surface down to each depth of surface_heat_settings.depths, or to
++#                    the sea floor where shallower: J/m², (depth, region)
++#   T_top, S_top     thickness-weighted means over the top surface_heat_settings.top_depth metres: °C, g/kg, (region)
++# T_f(S) is the freezing point at the surface pressure, UNESCO (Millero 1978), as NEMO's eos_fzp:
++#   −0.0575 S + 1.710523e-3 S^1.5 − 2.154996e-4 S².
++# A cell where T or S is not a number ends its column (land, below GLORYS's sea floor). ρ₀ and cₚ as ocean_content.jl.
++
++@isdefined(add_content!) || include("ocean_content.jl")
++
++const surface_heat_settings = (; depths = [10.0, 25.0, 50.0], top_depth = 10.0)
++
++surface_freezing_temperature(S) = (s = max(S, zero(S)); -0.0575 * s + 1.710523e-3 * s^1.5 - 2.154996e-4 * s^2)
++
++function surface_heat(grid, T, S, regions; depths = surface_heat_settings.depths, top_depth = surface_heat_settings.top_depth,
++                      reference_density = default_reference_density, heat_capacity = default_heat_capacity)
++    R, B = length(regions.codes), length(depths)
++    sums = (heat = zeros(B, R), T = zeros(R), S = zeros(R), top = zeros(R), area = zeros(R))
++    add_surface_heat!(sums, grid, Array(interior(T)), Array(interior(S)), region_index(grid, regions), Float64.(depths),
++                      Float64(top_depth), Float64(reference_density), Float64(heat_capacity))
++    heat_to_freeze = [sums.area[r] > 0 ? sums.heat[b, r] / sums.area[r] : NaN for b in 1:B, r in 1:R]
++    T_top = [sums.top[r] > 0 ? sums.T[r] / sums.top[r] : NaN for r in 1:R]
++    S_top = [sums.top[r] > 0 ? sums.S[r] / sums.top[r] : NaN for r in 1:R]
++    return (; heat_to_freeze, T_top, S_top)
++end
++
++# The sums over every ocean column of every region (a function of its own, so that it compiles for the concrete types)
++function add_surface_heat!(sums, grid, θ, s, region, depths, top_depth, ρ₀, cₚ)
++    Nx, Ny, Nz = size(grid)
++    ccc = (Center(), Center(), Center())
++    deepest = max(maximum(depths), top_depth)
++    for j in 1:Ny, i in 1:Nx
++        r = region[i, j]
++        r == 0 && continue
++        (inactive_node(i, j, Nz, grid, ccc...) || !isfinite(θ[i, j, Nz]) || !isfinite(s[i, j, Nz])) && continue
++        A = Azᶜᶜᶜ(i, j, 1, grid)
++        sums.area[r] += A
++        top = 0.0   # depth of the top of cell k below the surface
++        for k in Nz:-1:1
++            top ≥ deepest && break
++            (inactive_node(i, j, k, grid, ccc...) || !isfinite(θ[i, j, k]) || !isfinite(s[i, j, k])) && break
++            Δz = Δzᶜᶜᶜ(i, j, k, grid)
++            Tᵏ, Sᵏ = θ[i, j, k], s[i, j, k]
++            excess = Tᵏ - surface_freezing_temperature(Sᵏ)
++            for (b, depth) in enumerate(depths)
++                h = clamp(depth - top, zero(Δz), Δz)   # the part of the cell above `depth`
++                sums.heat[b, r] += ρ₀ * cₚ * excess * A * h
++            end
++            h = clamp(top_depth - top, zero(Δz), Δz)
++            sums.T[r]   += Tᵏ * A * h
++            sums.S[r]   += Sᵏ * A * h
++            sums.top[r] += A * h
++            top += Δz
++        end
++    end
++    return nothing
++end
+diff --git a/plotting/surface_heat.jl b/plotting/surface_heat.jl
+new file mode 100644
+index 0000000..e3bcda3
+--- /dev/null
++++ b/plotting/surface_heat.jl
+@@ -0,0 +1,90 @@
++# One or more runs' heat to lose before freezing over the top 50 m (surface_heat_<set>.jld2, analysis/surface_heat.jl)
++# with GLORYS's (analysis/glorys_surface_heat.jl), one panel per region, MJ/m², daily; and a table, per region, of that
++# heat and of T and S of the top 10 m on four days (the first common day, 1 and 15 October if in the runs, the last).
++# Tells whether the shelves freeze up late because the upper ocean starts too warm, loses its heat too slowly, or gets
++# heat from below. Writes surface_heat_<set>.png and surface_heat_runs_<set>.md to the figure folder (for several runs,
++# compare_<experiment>_<experiment>...).
++#
++#   julia --project=. plotting/surface_heat.jl config_a.toml [config_b.toml ...]   (--colors as in runs.jl)
++
++include("runs.jl")
++include("date_ticks.jl")
++
++using Printf
++
++surface_heat_styles = [:solid, :dash, :dot, :dashdot, :dashdotdot, (:dot, :loose)]
++
++for set in region_set_names(validation)
++    heat_runs = read_runs("surface_heat", set)
++    first_run = first(heat_runs)
++    all(d.regions_codes == first_run.regions_codes for d in heat_runs) ||
++        error("The runs' surface heat ($set) was computed with different regions")
++    codes, region_names = first_run.regions_codes, first_run.regions_names
++    b50 = findfirst(==(50.0), first_run.depths)
++    isnothing(b50) && error("No 50 m depth in the runs' surface heat ($set)")
++
++    start = minimum(d.start for d in heat_runs)
++    day_axis(dates) = Dates.value.(dates .- start) ./ 86400_000
++    first_day = minimum(first(d.dates) for d in heat_runs)
++    last_day  = maximum(last(d.dates) for d in heat_runs) + Day(1)
++
++    glorys_days = filter(p -> first_day ≤ DateTime(only(p.dates)) < last_day,
++                         something(read_dataset("GLORYS", "surface_heat", set), []))
++    isempty(glorys_days) && @info "No GLORYS surface heat ($set) for the runs' days: analysis/glorys_surface_heat.jl --run <config>"
++    glorys_dates = [DateTime(only(p.dates)) for p in glorys_days]
++
++    shown = filter(r -> any(isfinite, first_run.heat_to_freeze[b50, r, :]), eachindex(codes))
++    n = length(shown)
++    fig = Figure(size = figure_size(n) .+ (0, 90), figure_padding = date_figure_padding)
++    first_ax = nothing
++    for (p, r) in enumerate(shown)
++        ax = Axis(panel(fig, p, n); title = "$(codes[r])  $(region_names[r])",
++                  date_axis(start, day_axis(first_day), day_axis(last_day))...)
++        for (k, d) in enumerate(heat_runs)
++            lines!(ax, day_axis(d.dates .+ Hour(12)), d.heat_to_freeze[b50, r, :] ./ 1e6; color = run_colors[k],
++                   linestyle = surface_heat_styles[mod1(k, length(surface_heat_styles))], label = d.experiment)
++        end
++        if !isempty(glorys_days)
++            scatterlines!(ax, day_axis(glorys_dates .+ Hour(12)), [p.heat_to_freeze[b50, r, 1] for p in glorys_days] ./ 1e6;
++                          color = :black, marker = :circle, markersize = 4, label = "GLORYS")
++        end
++        p == 1 && (first_ax = ax)
++    end
++    legend_below!(fig, first_ax, cld(n, columns(n)))
++    heading!(fig, "Heat to lose before freezing, top 50 m (MJ/m²)",
++             "$title · $set regions · ρ₀ cₚ ∫ (T − T_f(S)) dz over the top 50 m (or to the sea floor), mean over each region's ocean columns")
++    file = joinpath(figures, "surface_heat_$(lowercase(set)).png")
++    save(file, fig)
++    @info "Wrote $file"
++
++    # ## Table on four days common to all runs
++    common = sort(reduce(intersect, [d.dates for d in heat_runs]))
++    isempty(common) && continue
++    candidates = [first(common), DateTime(year(first(common)), 10, 1), DateTime(year(first(common)), 10, 15), last(common)]
++    table_days = unique(filter(in(common), candidates))
++    io = IOBuffer()
++    println(io, "# Heat to lose before freezing: $title, $set regions\n")
++    println(io, "Each cell: heat over the top 50 m (MJ/m²) / T, S of the top 10 m (°C, g/kg), the daily mean of that day; ",
++            "mean over each region's ocean columns. GLORYS from its daily means.\n")
++    for day in table_days
++        g = findfirst(==(day), glorys_dates)
++        println(io, "## ", Date(day), "\n")
++        println(io, "| Region | ", join(experiments, " | "), isnothing(g) ? " |" : " | GLORYS |")
++        println(io, "|---|", repeat("---|", length(heat_runs) + !isnothing(g)))
++        for r in shown
++            cells = map(heat_runs) do d
++                t = findfirst(==(day), d.dates)
++                @sprintf("%.0f / %.2f, %.2f", d.heat_to_freeze[b50, r, t] / 1e6, d.T_top[r, t], d.S_top[r, t])
++            end
++            isnothing(g) || push!(cells, @sprintf("%.0f / %.2f, %.2f", glorys_days[g].heat_to_freeze[b50, r, 1] / 1e6,
++                                                  glorys_days[g].T_top[r, 1], glorys_days[g].S_top[r, 1]))
++            println(io, "| $(codes[r]) $(region_names[r]) | ", join(cells, " | "), " |")
++        end
++        println(io)
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figures, "surface_heat_runs_$(lowercase(set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+diff --git a/validation/glorys.jl b/validation/glorys.jl
+index 46bb34f..6daf222 100644
+--- a/validation/glorys.jl
++++ b/validation/glorys.jl
+@@ -404,3 +404,39 @@ function glorys_sea_ice_drift_split!(days; settings, set_names, top_depth, drag
+         @info "GLORYS ice drift split: $date"
+     end
+ end
++
++# ## Heat to lose before freezing (diagnostics/surface_heat.jl)
++
++"""
++    glorys_surface_heat!(days; set_names, grid_date = first(days))
++
++GLORYS's `surface_heat` by region (heat to lose before freezing over the top 10, 25, 50 m; T and S of the top 10 m),
++every day of `days`, from its daily 3-D T and S on its own cells over the domain-wide box, over its regions inside the
++model domain. Kept in <validation_dir>/GLORYS/surface_heat/<set>/<day>.jld2; days already there are skipped (all are
++computed again if the settings or GLORYS's levels change). Needs domain.jl, diagnostics/surface_heat.jl and
++validation_config.jl.
++"""
++function glorys_surface_heat!(days; set_names, grid_date = first(days))
++    isempty(days) && return @info "GLORYS surface heat: no days"
++    region = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++    grid, levels, _ = glorys_grid(region, Date(grid_date); dataset = GLORYSDaily())
++    within = within_model_domain(grid)
++    sets   = [region_masks(grid; set, within) for set in set_names]
++    level_interfaces = collect(znodes(grid.underlying_grid, Face()))
++    for regions in sets
++        save_dataset_regions("GLORYS", "surface_heat", regions, grid;
++                             settings = (; surface_heat_settings..., level_interfaces))
++    end
++    T, S = CenterField(grid), CenterField(grid)
++    for date in Date.(days)
++        todo = [regions for regions in sets if !isfile(period_file("GLORYS", "surface_heat", regions.set, string(date)))]
++        isempty(todo) && continue
++        set!(T, glorys_level_data(:temperature, region, levels, date))
++        set!(S, glorys_level_data(:salinity,    region, levels, date))
++        for regions in todo
++            save_dataset_period("GLORYS", "surface_heat", regions.set, string(date), [surface_heat(grid, T, S, regions)];
++                                dates = [date])
++        end
++        @info "GLORYS surface heat: $date"
++    end
++end
+-- 
+2.43.0
+
