@@ -1,0 +1,109 @@
+From a377c0116b58251ec22ebcfa827afd62c96c9a71 Mon Sep 17 00:00:00 2001
+From: Francis Poulin <fpoulin@uwaterloo.ca>
+Date: Fri, 18 Dec 2026 19:33:49 -0500
+Subject: [PATCH] 304: relative [atmosphere] wind_dir inside the JRA55-do
+ folder in use (data_dir, or NumericalEarth's JRA55 download folder)
+
+---
+ config.jl                      | 14 +++++++++-----
+ forcing/era5_winds_as_jra55.jl | 12 +++++++-----
+ panarctic.jl                   |  7 ++++---
+ 3 files changed, 20 insertions(+), 13 deletions(-)
+
+diff --git a/config.jl b/config.jl
+index 69afda5..e41ced2 100644
+--- a/config.jl
++++ b/config.jl
+@@ -22,11 +22,15 @@ atmosphere_forcing in ("jra55",) || error("Unknown [atmosphere] forcing \"$atmos
+ 
+ # [atmosphere] wind_dir: a folder of JRA55-do 10 m wind files (uas, vas) whose values were replaced by ERA5's north of
+ # 43°N by forcing/era5_winds_as_jra55.jl; the model reads only its winds from there, everything else from JRA55-do as
+-# usual. "" (default): JRA55-do's own winds. A relative path is inside data_dir.
+-atmosphere_wind_dir = let d = get(atmosphere_config, "wind_dir", "")
+-    isempty(d) || isabspath(d) ? d :
+-        (isempty(paths["data_dir"]) ? error("[atmosphere] wind_dir = \"$d\" is relative but data_dir is empty: give an absolute path") :
+-                                      joinpath(paths["data_dir"], d))
++# usual. "" (default): JRA55-do's own winds. A relative path is inside the folder JRA55-do is read from: data_dir if
++# set, otherwise NumericalEarth's JRA55 download folder. atmosphere_wind_dir() resolves it (needs NumericalEarth loaded).
++atmosphere_wind_setting = get(atmosphere_config, "wind_dir", "")
++function atmosphere_wind_dir()
++    d = atmosphere_wind_setting
++    (isempty(d) || isabspath(d)) && return d
++    jra55_dir = isempty(paths["data_dir"]) ?
++        NumericalEarth.DataWrangling.default_download_directory(MultiYearJRA55()) : paths["data_dir"]
++    return joinpath(jra55_dir, d)
+ end
+ 
+ experiment = get(config, "experiment", "")   # "" (or no setting): directly in output_dir and figure_dir
+diff --git a/forcing/era5_winds_as_jra55.jl b/forcing/era5_winds_as_jra55.jl
+index bc84ca0..e982822 100644
+--- a/forcing/era5_winds_as_jra55.jl
++++ b/forcing/era5_winds_as_jra55.jl
+@@ -3,7 +3,8 @@
+ #   julia --project=. forcing/era5_winds_as_jra55.jl config.toml
+ #
+ # For the run's dates (start_date to end_date + 1 day, every 3 hours, as the model reads JRA55-do), copies the year's
+-# JRA55-do uas and vas files into [atmosphere] wind_dir and, in the copies, replaces the winds north of 43°N by ERA5's
++# JRA55-do uas and vas files into [atmosphere] wind_dir (a relative path is inside data_dir, or inside NumericalEarth's
++# JRA55 download folder when data_dir is empty) and, in the copies, replaces the winds north of 43°N by ERA5's
+ # 10 m winds (u10, v10), bilinear from ERA5's own coordinates onto JRA55-do's grid, blended linearly into JRA55-do's
+ # over 43–47°N. Everything else in the files (grid, times, attributes, the other records) is unchanged, so the model
+ # reads them exactly as it reads JRA55-do; only the wind values differ. Temperature, humidity, pressure, radiation,
+@@ -24,7 +25,8 @@ using NumericalEarth.DataWrangling: Metadatum, BoundingBox, metadata_path, NCDat
+ using NumericalEarth.DataWrangling.ERA5: ERA5HourlySingleLevel
+ using Dates, Printf
+ 
+-isempty(atmosphere_wind_dir) && error("$config_file has no [atmosphere] wind_dir: nothing to write")
++const wind_dir = atmosphere_wind_dir()
++isempty(wind_dir) && error("$config_file has no [atmosphere] wind_dir: nothing to write")
+ haskey(ENV, "NUMERICALEARTH_DATA_DIRECTORY") ||
+     error("NUMERICALEARTH_DATA_DIRECTORY is not set: run ocean_setup first (the ERA5 files are under it)")
+ 
+@@ -36,8 +38,8 @@ era5_from = DateTime(config["time"]["start_date"])
+ era5_to   = DateTime(config["time"]["end_date"]) + Day(1)   # as panarctic.jl's atmosphere (one extra day)
+ era5_dates = collect(era5_from:Hour(3):era5_to)
+ 
+-mkpath(atmosphere_wind_dir)
+-@info "ERA5 winds into JRA55-do files: $(first(era5_dates)) to $(last(era5_dates)), $(length(era5_dates)) times, in $atmosphere_wind_dir"
++mkpath(wind_dir)
++@info "ERA5 winds into JRA55-do files: $(first(era5_dates)) to $(last(era5_dates)), $(length(era5_dates)) times, in $wind_dir"
+ 
+ era5_names = Dict(:eastward_velocity => "u10", :northward_velocity => "v10")
+ jra55_names = Dict(:eastward_velocity => "uas", :northward_velocity => "vas")
+@@ -97,7 +99,7 @@ for name in (:eastward_velocity, :northward_velocity)
+     files = unique(metadata_path(Metadatum(name; dataset = MultiYearJRA55(), date, dir_kw...)) for date in era5_dates)
+     for source in files
+         isfile(source) || error("No $source: run the model once on JRA55-do (it downloads the files) or download them")
+-        target = joinpath(atmosphere_wind_dir, basename(source))
++        target = joinpath(wind_dir, basename(source))
+         @info "Copying $source → $target"
+         cp(source, target; force = true)
+         NCDatasets.Dataset(target, "a") do ds
+diff --git a/panarctic.jl b/panarctic.jl
+index da65aee..78fdfa7 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -288,8 +288,9 @@ atmosphere    = JRA55PrescribedAtmosphere(arch; jra55..., dir_kw...)
+ # [atmosphere] wind_dir (config.jl): the 10 m winds from JRA55-do files with ERA5's winds in them
+ # (forcing/era5_winds_as_jra55.jl), everything else from JRA55-do. The same reader and time series settings as
+ # JRA55PrescribedAtmosphere; checked first, so a missing file is never downloaded from JRA55-do into wind_dir.
+-if !isempty(atmosphere_wind_dir)
+-    wind_metadata(name) = NumericalEarth.DataWrangling.Metadata(name; jra55..., dir = atmosphere_wind_dir, region = nothing)
++wind_dir = atmosphere_wind_dir()
++if !isempty(wind_dir)
++    wind_metadata(name) = NumericalEarth.DataWrangling.Metadata(name; jra55..., dir = wind_dir, region = nothing)
+     wind_paths(name) = (p = NumericalEarth.DataWrangling.metadata_path(wind_metadata(name)); p isa AbstractString ? [p] : unique(p))
+     for name in (:eastward_velocity, :northward_velocity), path in wind_paths(name)
+         isfile(path) || error("[atmosphere] wind_dir: no $path; write it with forcing/era5_winds_as_jra55.jl $config_file")
+@@ -308,7 +309,7 @@ if !isempty(atmosphere_wind_dir)
+     atmosphere.velocities = (; u = FieldTimeSeries(wind_metadata(:eastward_velocity), arch; wind_kw...),
+                                v = FieldTimeSeries(wind_metadata(:northward_velocity), arch; wind_kw...))
+     Oceananigans.TimeSteppers.update_state!(atmosphere)
+-    @info "Atmosphere: 10 m winds from $atmosphere_wind_dir (ERA5 north of 43°N), the rest from JRA55-do"
++    @info "Atmosphere: 10 m winds from $wind_dir (ERA5 north of 43°N), the rest from JRA55-do"
+ else
+     @info "Atmosphere: JRA55-do, its own winds"
+ end
+-- 
+2.43.0
+
