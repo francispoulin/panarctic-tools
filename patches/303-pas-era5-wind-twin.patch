@@ -1,0 +1,314 @@
+From 027651f1d06351e9c46319292fe4bd77e4d7d856 Mon Sep 17 00:00:00 2001
+From: Francis Poulin <fpoulin@uwaterloo.ca>
+Date: Fri, 18 Dec 2026 19:29:56 -0500
+Subject: [PATCH] 303: ERA5-wind twin: [atmosphere] wind_dir,
+ forcing/era5_winds_as_jra55.jl, config _ice_ref_heatflux_lim2g_era5winds
+
+---
+ config.jl                                     |   9 ++
+ ...nz50_ice_ref_heatflux_lim2g_era5winds.toml |  82 ++++++++++
+ forcing/era5_winds_as_jra55.jl                | 143 ++++++++++++++++++
+ panarctic.jl                                  |  28 ++++
+ 4 files changed, 262 insertions(+)
+ create mode 100644 config_sep2005_15km_nz50_ice_ref_heatflux_lim2g_era5winds.toml
+ create mode 100644 forcing/era5_winds_as_jra55.jl
+
+diff --git a/config.jl b/config.jl
+index dbbf5af..69afda5 100644
+--- a/config.jl
++++ b/config.jl
+@@ -20,6 +20,15 @@ atmosphere_config = get(config, "atmosphere", Dict{String, Any}())
+ atmosphere_forcing = lowercase(get(atmosphere_config, "forcing", "jra55"))
+ atmosphere_forcing in ("jra55",) || error("Unknown [atmosphere] forcing \"$atmosphere_forcing\" in $config_file; use \"jra55\"")
+ 
++# [atmosphere] wind_dir: a folder of JRA55-do 10 m wind files (uas, vas) whose values were replaced by ERA5's north of
++# 43°N by forcing/era5_winds_as_jra55.jl; the model reads only its winds from there, everything else from JRA55-do as
++# usual. "" (default): JRA55-do's own winds. A relative path is inside data_dir.
++atmosphere_wind_dir = let d = get(atmosphere_config, "wind_dir", "")
++    isempty(d) || isabspath(d) ? d :
++        (isempty(paths["data_dir"]) ? error("[atmosphere] wind_dir = \"$d\" is relative but data_dir is empty: give an absolute path") :
++                                      joinpath(paths["data_dir"], d))
++end
++
+ experiment = get(config, "experiment", "")   # "" (or no setting): directly in output_dir and figure_dir
+ output_dir = mkpath(joinpath(paths["output_dir"], experiment))   # model output
+ figure_dir = mkpath(joinpath(paths["figure_dir"], experiment))   # figures and movies
+diff --git a/config_sep2005_15km_nz50_ice_ref_heatflux_lim2g_era5winds.toml b/config_sep2005_15km_nz50_ice_ref_heatflux_lim2g_era5winds.toml
+new file mode 100644
+index 0000000..1d439d1
+--- /dev/null
++++ b/config_sep2005_15km_nz50_ice_ref_heatflux_lim2g_era5winds.toml
+@@ -0,0 +1,82 @@
++# Twin of config_sep2005_15km_nz50_ice_ref_heatflux_lim2g.toml (the PR F physics: reference + LIM2 ice–ocean heat flux
++# + G(hₑ)) with ERA5's 10 m winds instead of JRA55-do's north of 43°N ([atmosphere] wind_dir; blended over 43–47°N).
++# ERA5 stands in for GLORYS12's ERA-Interim. Everything else, including JRA55-do's temperature, humidity and radiation,
++# is the same. Tests how much of the ice speed excess (S) is the winds: JRA55 stress over our ice is 1.15–1.25× ERA5's,
++# and speed ∝ stress^0.6 (patches 295, 302).
++# Prediction (claude/sea-ice-investigation-plan.md): basin speeds −8 to −13 % (AMBA vs buoys 1.24 → 1.09–1.14);
++# ice–ocean stress −15 to −20 %; shelves/CAA/Baffin < 5 %; Σ ΔV within ±40 km³; AMBA export −10 %.
++#
++# First write the wind files (CPU, after ocean_setup so NUMERICALEARTH_DATA_DIRECTORY points at the ERA5 download):
++#   julia --project=. forcing/era5_winds_as_jra55.jl config_sep2005_15km_nz50_ice_ref_heatflux_lim2g_era5winds.toml
++# Run with:  julia --project=. panarctic.jl config_sep2005_15km_nz50_ice_ref_heatflux_lim2g_era5winds.toml
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_nz50_ice_ref_heatflux_lim2g_era5winds"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++vertical_mixing_closure = "NEMO"       # NEMO's TKE scheme, GLORYS12's (as the reference hindcast; the control used CATKE)
++nemo_parameters         = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults (nemo_tke_presets.jl)
++air_sea_fluxes          = "core"       # CORE bulk formulae over open water (as the reference hindcast and GLORYS12)
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++ice_ocean_heat_flux = "lim2"      # LIM2's bulk flux, u★ from the ice–ocean slip (sea_ice_lim2.jl)
++conduction_factor = "lim2"        # LIM2's sub-grid conduction factor G(hₑ) (Fichefet & Morales Maqueda 1997; sea_ice_conduction_factor.jl)
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++wind_dir = "jra55_era5_winds"   # JRA55-do wind files with ERA5's winds (forcing/era5_winds_as_jra55.jl); inside data_dir
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/forcing/era5_winds_as_jra55.jl b/forcing/era5_winds_as_jra55.jl
+new file mode 100644
+index 0000000..bc84ca0
+--- /dev/null
++++ b/forcing/era5_winds_as_jra55.jl
+@@ -0,0 +1,143 @@
++# JRA55-do 10 m wind files with ERA5's winds in them, for an ERA5-wind twin ([atmosphere] wind_dir, patch 303).
++#
++#   julia --project=. forcing/era5_winds_as_jra55.jl config.toml
++#
++# For the run's dates (start_date to end_date + 1 day, every 3 hours, as the model reads JRA55-do), copies the year's
++# JRA55-do uas and vas files into [atmosphere] wind_dir and, in the copies, replaces the winds north of 43°N by ERA5's
++# 10 m winds (u10, v10), bilinear from ERA5's own coordinates onto JRA55-do's grid, blended linearly into JRA55-do's
++# over 43–47°N. Everything else in the files (grid, times, attributes, the other records) is unchanged, so the model
++# reads them exactly as it reads JRA55-do; only the wind values differ. Temperature, humidity, pressure, radiation,
++# precipitation and runoff stay JRA55-do's.
++#
++# ERA5 is read from the NetCDF files with their own longitudes and latitudes, not through NumericalEarth's ERA5 Field
++# (over lon (−180, 180) it is shifted by 180°, 18 Dec; patch 296). Needs the ERA5 files downloaded by
++# panarctic-tools/sandbox/download_era5_winds.jl (same box, ERA5_WIND_REGION below), and NUMERICALEARTH_DATA_DIRECTORY
++# set as for that download. CPU; a few minutes per month of run. Each copy is as large as the JRA55-do file (~1–2 GB).
++#
++# The copies carry global attributes panarctic_winds ("ERA5") and panarctic_winds_from / _to (the dates replaced);
++# panarctic.jl refuses a wind_dir whose files lack them or do not cover the run.
++
++include("../config.jl")
++
++using NumericalEarth
++using NumericalEarth.DataWrangling: Metadatum, BoundingBox, metadata_path, NCDatasets
++using NumericalEarth.DataWrangling.ERA5: ERA5HourlySingleLevel
++using Dates, Printf
++
++isempty(atmosphere_wind_dir) && error("$config_file has no [atmosphere] wind_dir: nothing to write")
++haskey(ENV, "NUMERICALEARTH_DATA_DIRECTORY") ||
++    error("NUMERICALEARTH_DATA_DIRECTORY is not set: run ocean_setup first (the ERA5 files are under it)")
++
++# The box of the ERA5 download (panarctic-tools/sandbox/download_era5_winds.jl; the file names include it)
++const ERA5_WIND_REGION = BoundingBox(longitude = (-180, 180), latitude = (43, 90))
++const ERA5_BLEND = (43.0, 47.0)   # JRA55-do below the first latitude, ERA5 above the second, linear in between
++
++era5_from = DateTime(config["time"]["start_date"])
++era5_to   = DateTime(config["time"]["end_date"]) + Day(1)   # as panarctic.jl's atmosphere (one extra day)
++era5_dates = collect(era5_from:Hour(3):era5_to)
++
++mkpath(atmosphere_wind_dir)
++@info "ERA5 winds into JRA55-do files: $(first(era5_dates)) to $(last(era5_dates)), $(length(era5_dates)) times, in $atmosphere_wind_dir"
++
++era5_names = Dict(:eastward_velocity => "u10", :northward_velocity => "v10")
++jra55_names = Dict(:eastward_velocity => "uas", :northward_velocity => "vas")
++
++# One ERA5 field at one time, with ascending latitudes: longitudes, latitudes, data[λ, φ]
++function era5_read(name, date)
++    path = metadata_path(Metadatum(name; dataset = ERA5HourlySingleLevel(), date, region = ERA5_WIND_REGION))
++    isfile(path) || error("No $path: download it first (panarctic-tools/sandbox/download_era5_winds.jl)")
++    NCDatasets.Dataset(path) do ds
++        λs = Float64.(ds[haskey(ds, "longitude") ? "longitude" : "lon"][:])
++        φs = Float64.(ds[haskey(ds, "latitude") ? "latitude" : "lat"][:])
++        var = ds[era5_names[name]]
++        dims = NCDatasets.dimnames(var)
++        (startswith(dims[1], "lon") && startswith(dims[2], "lat")) || error("Unexpected dimensions $dims in $path")
++        t = 1
++        if ndims(var) == 3 && size(var, 3) > 1
++            t = findfirst(==(date), DateTime.(ds[dims[3]][:]))
++            isnothing(t) && error("$date is not in $path")
++        end
++        data = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, t] : var[:, :], NaN))
++        if φs[1] > φs[end]
++            φs = reverse(φs)
++            data = data[:, end:-1:1]
++        end
++        return λs, φs, data
++    end
++end
++
++# Bilinear weights from ERA5's grid (regular in longitude, round the globe) to JRA55-do's points (λⱼ, φⱼ)
++function era5_weights(λs, φs, λj, φj)
++    Δλ = λs[2] - λs[1]
++    Nλ = length(λs)
++    isapprox(Nλ * Δλ, 360; atol = Δλ) || error("ERA5 longitudes do not go round the globe")
++    x = mod.(λj .- λs[1], 360) ./ Δλ
++    i₀ = floor.(Int, x)
++    wλ = x .- i₀
++    i₁ = mod.(i₀ .+ 1, Nλ) .+ 1
++    i₀ = mod.(i₀, Nλ) .+ 1
++    j₀ = [clamp(searchsortedlast(φs, φ), 1, length(φs) - 1) for φ in φj]
++    wφ = [(φ - φs[j]) / (φs[j + 1] - φs[j]) for (φ, j) in zip(φj, j₀)]
++    return (; i₀, i₁, wλ, j₀, wφ, λs, φs)
++end
++
++function era5_interpolate(data, w)
++    out = zeros(length(w.i₀), length(w.j₀))
++    for (b, j) in enumerate(w.j₀), (a, i) in enumerate(w.i₀)
++        i₁, s, t = w.i₁[a], w.wλ[a], w.wφ[b]
++        out[a, b] = (1 - s) * (1 - t) * data[i, j] + s * (1 - t) * data[i₁, j] +
++                    (1 - s) * t * data[i, j + 1] + s * t * data[i₁, j + 1]
++    end
++    return out
++end
++
++for name in (:eastward_velocity, :northward_velocity)
++    vname = jra55_names[name]
++    # The JRA55-do files (one a year) that hold the run's dates
++    files = unique(metadata_path(Metadatum(name; dataset = MultiYearJRA55(), date, dir_kw...)) for date in era5_dates)
++    for source in files
++        isfile(source) || error("No $source: run the model once on JRA55-do (it downloads the files) or download them")
++        target = joinpath(atmosphere_wind_dir, basename(source))
++        @info "Copying $source → $target"
++        cp(source, target; force = true)
++        NCDatasets.Dataset(target, "a") do ds
++            λj = Float64.(ds["lon"][:])
++            φj = Float64.(ds["lat"][:])
++            times = DateTime.(ds["time"][:])
++            north = findall(≥(ERA5_BLEND[1]), φj)
++            rows = first(north):last(north)   # a range: NCDatasets writes ranges
++            length(rows) == length(north) || error("Latitudes in $target are not monotonic")
++            blend = clamp.((φj[rows] .- ERA5_BLEND[1]) ./ (ERA5_BLEND[2] - ERA5_BLEND[1]), 0, 1)
++            var = ds[vname]
++            dims = NCDatasets.dimnames(var)
++            (startswith(dims[1], "lon") && startswith(dims[2], "lat")) || error("Unexpected dimensions $dims in $target")
++            weights = nothing
++            done = DateTime[]
++            Δmax = 0.0
++            for date in era5_dates
++                n = findfirst(==(date), times)
++                isnothing(n) && continue   # in the other year's file
++                λs, φs, data = era5_read(name, date)
++                isnothing(weights) && (weights = era5_weights(λs, φs, λj, φj[rows]))
++                era5 = era5_interpolate(data, weights)
++                all(isfinite, era5) || error("ERA5 $name at $date has missing values over 43–90°N")
++                jra55 = Float64.(coalesce.(var[:, rows, n], NaN))
++                new = jra55 .* (1 .- blend') .+ era5 .* blend'
++                Δmax = max(Δmax, maximum(abs, new .- jra55))
++                var[:, rows, n] = new
++                push!(done, date)
++            end
++            isempty(done) && error("None of the run's dates are in $target")
++            ds.attrib["panarctic_winds"] = "ERA5"
++            ds.attrib["panarctic_winds_from"] = string(first(done))
++            ds.attrib["panarctic_winds_to"] = string(last(done))
++            ds.attrib["panarctic_winds_note"] = "$vname north of $(ERA5_BLEND[1])°N replaced by ERA5 $(era5_names[name]) " *
++                "(bilinear from ERA5's own coordinates; linear blend over $(ERA5_BLEND[1])–$(ERA5_BLEND[2])°N) for " *
++                "$(first(done)) to $(last(done)), PanArcticShenanigans forcing/era5_winds_as_jra55.jl"
++            @info @sprintf("%s: %d records replaced (%s to %s), largest change %.1f m/s", basename(target), length(done),
++                           first(done), last(done), Δmax)
++        end
++    end
++end
++
++@info "Done. Run the twin with [atmosphere] wind_dir = \"$(get(atmosphere_config, "wind_dir", ""))\""
+diff --git a/panarctic.jl b/panarctic.jl
+index acb2d8b..da65aee 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -284,6 +284,34 @@ end
+ jra55 = (; dataset = MultiYearJRA55(), start_date, end_date = end_date + Day(1))   # atmosphere_forcing == "jra55"
+ 
+ atmosphere    = JRA55PrescribedAtmosphere(arch; jra55..., dir_kw...)
++
++# [atmosphere] wind_dir (config.jl): the 10 m winds from JRA55-do files with ERA5's winds in them
++# (forcing/era5_winds_as_jra55.jl), everything else from JRA55-do. The same reader and time series settings as
++# JRA55PrescribedAtmosphere; checked first, so a missing file is never downloaded from JRA55-do into wind_dir.
++if !isempty(atmosphere_wind_dir)
++    wind_metadata(name) = NumericalEarth.DataWrangling.Metadata(name; jra55..., dir = atmosphere_wind_dir, region = nothing)
++    wind_paths(name) = (p = NumericalEarth.DataWrangling.metadata_path(wind_metadata(name)); p isa AbstractString ? [p] : unique(p))
++    for name in (:eastward_velocity, :northward_velocity), path in wind_paths(name)
++        isfile(path) || error("[atmosphere] wind_dir: no $path; write it with forcing/era5_winds_as_jra55.jl $config_file")
++        NumericalEarth.DataWrangling.NCDatasets.Dataset(path) do ds
++            get(ds.attrib, "panarctic_winds", "") == "ERA5" ||
++                error("[atmosphere] wind_dir: $path was not written by forcing/era5_winds_as_jra55.jl")
++            from, to = DateTime(ds.attrib["panarctic_winds_from"]), DateTime(ds.attrib["panarctic_winds_to"])
++            year = parse(Int, split(basename(path), "_gr_")[2][1:4])   # e.g. uas_…_gr_200501010000-200512312100.nc
++            run_from = max(start_date, DateTime(year, 1, 1))
++            run_to   = min(end_date + Day(1), DateTime(year, 12, 31, 21))
++            (from <= run_from && run_to <= to) ||
++                error("[atmosphere] wind_dir: $path has ERA5 winds from $from to $to, the run needs $run_from to $run_to; rerun forcing/era5_winds_as_jra55.jl $config_file")
++        end
++    end
++    wind_kw = (; time_indexing = Oceananigans.OutputReaders.Cyclical(), time_indices_in_memory = 10)   # as JRA55PrescribedAtmosphere
++    atmosphere.velocities = (; u = FieldTimeSeries(wind_metadata(:eastward_velocity), arch; wind_kw...),
++                               v = FieldTimeSeries(wind_metadata(:northward_velocity), arch; wind_kw...))
++    Oceananigans.TimeSteppers.update_state!(atmosphere)
++    @info "Atmosphere: 10 m winds from $atmosphere_wind_dir (ERA5 north of 43°N), the rest from JRA55-do"
++else
++    @info "Atmosphere: JRA55-do, its own winds"
++end
+ # The CCSM3 albedo needs the exposed surface temperature: the snow's top surface (also the ice's where there is no snow).
+ # With snow, the ice's top_surface_temperature is the snow–ice interface (as in NumericalEarth's one_degree_simulation).
+ exposed_surface_temperature = isnothing(sea_ice.model.snow_thermodynamics) ?
+-- 
+2.43.0
+
