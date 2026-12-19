@@ -1,0 +1,33 @@
+From 8110a635708b83fc04ddc3cf881814b5642dd4bb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 17:05:33 -0500
+Subject: [PATCH] NEMO TKE on a split grid: column kernels for the seam buffers
+ (tuple of KernelParameters)
+
+On a distributed grid, compute_closure_fields! is also called for the buffer columns next to each rank seam with
+parameters = a Tuple of KernelParameters, which nemo_column_kernel_parameters had no method for (MethodError at model
+construction, restart test 308). Map each element as a single KernelParameters; launch! runs each one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ nemo_tke_vertical_diffusivity.jl | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/nemo_tke_vertical_diffusivity.jl b/nemo_tke_vertical_diffusivity.jl
+index 31bf4ee..33e18fb 100644
+--- a/nemo_tke_vertical_diffusivity.jl
++++ b/nemo_tke_vertical_diffusivity.jl
+@@ -203,6 +203,10 @@ Oceananigans.restore_prognostic_state!(::GradientLimitedClosureFields, ::Nothing
+ nemo_column_kernel_parameters(::Symbol, grid) = :xy
+ nemo_column_kernel_parameters(::KernelParameters{S, O}, grid) where {S, O} = KernelParameters(S[1:2], O[1:2])
+ 
++# On a split grid the buffer columns next to a rank seam come as a tuple of KernelParameters (one per seam side,
++# e.g. KernelParameters((3, Ny, Nz), (Nx - 3, 0, 0))); launch! runs each, so the column kernels take each one's columns
++nemo_column_kernel_parameters(parameters::Tuple, grid) = map(p -> nemo_column_kernel_parameters(p, grid), parameters)
++
+ # On an immersed grid with an active-cells map, the diffusivity kernel gets the map itself (a list of (i, j, k) for
+ # the active cells of horizontally_extended_interior_kernel_parameters: interior plus one cell around it). The column
+ # kernels then cover that whole horizontal range, i = 0:Nx+1 and j = 0:Ny+1 (1:N in a Flat direction); fully
+-- 
+2.43.0
+
