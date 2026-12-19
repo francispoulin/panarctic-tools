@@ -1,0 +1,585 @@
+From ae4ce657c99fe8a2565a6f62f6b71ecac616fd0c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 08:41:42 -0500
+Subject: [PATCH] 309: sea-ice energy budget and ocean kinetic energy under the
+ ice, run and GLORYS (analysis/sea_ice_energetics.jl)
+
+Where the wind's energy goes in each model, from daily means: Pa = aleph tau_a . u_i (wind work), P_io = aleph
+tau_io . u_i (work against the ocean) = P_o (reaches the ocean) + D_bl (ice-ocean boundary layer), R = Pa - P_io
+(internal stresses and the rest), the ice kinetic energy, the wind-to-drift turning angle (a frame check), and the
+ocean's kinetic energy under the ice in depth bins (0-10, 10-25, 25-50, 50-100, 100-200, 200-500 m).
+diagnostics/sea_ice_energetics.jl: the terms on plain arrays, one depth integration for both grids.
+diagnostics/reanalysis_winds.jl: daily wind stress from 3-hourly 10 m winds (JRA55-do, the run's wind_dir, ERA5)
+at any grid's cells, read on the files' own coordinates (as 296), rotated onto the model's cell axes.
+analysis/sea_ice_energetics.jl config.toml: the run's, with GLORYS's beside it when computed.
+analysis/glorys_sea_ice_energetics.jl --run config.toml: GLORYS's, cached per day (validation/glorys.jl).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ analysis/glorys_sea_ice_energetics.jl |  40 +++++
+ analysis/sea_ice_energetics.jl        | 213 ++++++++++++++++++++++++++
+ diagnostics/reanalysis_winds.jl       |  86 +++++++++++
+ diagnostics/sea_ice_energetics.jl     | 115 ++++++++++++++
+ validation/glorys.jl                  |  64 ++++++++
+ 5 files changed, 518 insertions(+)
+ create mode 100644 analysis/glorys_sea_ice_energetics.jl
+ create mode 100644 analysis/sea_ice_energetics.jl
+ create mode 100644 diagnostics/reanalysis_winds.jl
+ create mode 100644 diagnostics/sea_ice_energetics.jl
+
+diff --git a/analysis/glorys_sea_ice_energetics.jl b/analysis/glorys_sea_ice_energetics.jl
+new file mode 100644
+index 0000000..1c70c3d
+--- /dev/null
++++ b/analysis/glorys_sea_ice_energetics.jl
+@@ -0,0 +1,40 @@
++# GLORYS's sea-ice energy budget and ocean kinetic energy under the ice by region (validation/glorys.jl
++# glorys_sea_ice_energetics!, diagnostics/sea_ice_energetics.jl), every day of a run (or --from up to, not including,
++# --to), for analysis/sea_ice_energetics.jl to put beside the run's. Kept in
++# <validation_dir>/GLORYS/sea_ice_energetics/<set>/<day>.jld2, shared by all runs; days already there are skipped.
++#
++#   julia --project=. analysis/glorys_sea_ice_energetics.jl --run config.toml
++#   julia --project=. analysis/glorys_sea_ice_energetics.jl --from 2005-09-01 --to 2005-11-01
++#
++# Reads per day siconc, sithick, usi, vsi (2-D) and uo, vo (3-D) over the analyses' domain-wide box (43°N to the pole;
++# downloads the days not on disk) and ERA5's 10 m winds (3-hourly, downloaded beforehand by
++# panarctic-tools/sandbox/download_era5_winds.jl, as for analysis/wind_stress_over_ice.jl). Ice–ocean drag 5e-3 against
++# its 0.5 m level (LIM2, as the drift split), air–ice drag 1.63e-3. No GPU.
++
++include("../validation_config.jl")
++
++using Dates
++
++include("../domain.jl")
++include("../diagnostics/ocean_content.jl")
++include("../diagnostics/ts_profiles.jl")
++include("../diagnostics/sea_ice.jl")
++include("../diagnostics/sea_ice_transport.jl")
++include("../diagnostics/sea_ice_drift_split.jl")
++include("../diagnostics/sea_ice_energetics.jl")
++include("../diagnostics/reanalysis_winds.jl")
++include("../validation/glorys.jl")
++
++glorys_energetics_run = command_line_option("run")
++glorys_energetics_days = if !isnothing(glorys_energetics_run)
++    run_toml = TOML.parsefile(glorys_energetics_run)
++    from, to = DateTime(run_toml["time"]["start_date"]), DateTime(run_toml["time"]["end_date"])
++    collect(Date(from):Day(1):Date(to - Millisecond(1)))
++else
++    from, to = command_line_option("from"), command_line_option("to")
++    (isnothing(from) || isnothing(to)) && error("Which days? --run config.toml, or --from and --to")
++    collect(Date(from):Day(1):Date(to) - Day(1))
++end
++
++glorys_sea_ice_energetics!(glorys_energetics_days; settings = sea_ice_settings(validation),
++                           set_names = region_set_names(validation))
+diff --git a/analysis/sea_ice_energetics.jl b/analysis/sea_ice_energetics.jl
+new file mode 100644
+index 0000000..ecf0124
+--- /dev/null
++++ b/analysis/sea_ice_energetics.jl
+@@ -0,0 +1,213 @@
++# A run's sea-ice energy budget and the ocean's kinetic energy under the ice, by region, every daily mean
++# (diagnostics/sea_ice_energetics.jl), side by side with GLORYS's on the same days when
++# analysis/glorys_sea_ice_energetics.jl has computed them. Says where the wind's energy goes in each model: into the
++# ocean, into the ice–ocean boundary layer, or into the rest (internal stresses) — claude/sea-ice-investigation-plan.md,
++# 19 Dec.
++#
++#   julia --project=. analysis/sea_ice_energetics.jl config.toml
++#
++# Reads arctic_sea_ice.jld2 (ℵ, h, uᵢ, vᵢ) and arctic_ocean.jld2 (3-D u, v; the grid) from `output_dir`, matched by
++# time, and the 10 m winds the run used at 00, 03, …, 21 UTC: JRA55-do, or the run's [atmosphere] wind_dir (the ERA5-wind
++# twin). The wind is rotated onto the model's cell axes (the velocities are saved on them). Coefficients: the run's
++# air–ice drag (air_ice_momentum_transfer_coefficient, else air_ice_transfer_coefficient, else 1.63e-3; the wind not
++# relative to the ice) and ice_ocean_drag_coefficient (5.5e-3, as panarctic.jl) against its top cell.
++# Writes, for each region set of validation.toml:
++#   sea_ice_energetics_<set>.jld2 (diagnostics folder): (region, average) of every term, (bin, region, average) ocean_kinetic_energy
++#   sea_ice_energetics_<set>.md (figure folder): by month and over the run, run and GLORYS, mW/m², J/m², ratios
++# CPU, after the run; reads the whole 3-D u and v of each day.
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../diagnostics/sea_ice.jl")
++include("../diagnostics/sea_ice_drift_split.jl")
++include("../diagnostics/sea_ice_energetics.jl")
++include("../diagnostics/reanalysis_winds.jl")
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Grids: λnode, φnode, inactive_node
++using Oceananigans.Operators: Δzᶜᶜᶜ
++using Dates, JLD2, Printf
++
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: run panarctic.jl $config_file first")
++isfile(ocean_output_file)   || error("No ocean output $ocean_output_file: run panarctic.jl $config_file first")
++config["output"]["average_hours"] == 24 || error("sea_ice_energetics.jl expects daily averages")
++
++energetics_grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++energetics_Nx, energetics_Ny = size(energetics_grid)[1:2]
++energetics_Nz   = Int(config["grid"]["Nz"])
++energetics_area = cell_areas(energetics_grid)
++energetics_sets = [region_masks(energetics_grid; set) for set in region_set_names(validation)]
++energetics_settings = sea_ice_settings(validation)
++energetics_ice_config = get(config, "sea_ice", Dict{String, Any}())
++energetics_drag = Float64(get(energetics_ice_config, "ice_ocean_drag_coefficient", 5.5e-3))   # as panarctic.jl
++energetics_air_drag = Float64(get(energetics_ice_config, "air_ice_momentum_transfer_coefficient",
++                                  get(energetics_ice_config, "air_ice_transfer_coefficient", 1.63e-3)))
++get(energetics_ice_config, "air_ice_fluxes", "similarity") == "core" ||
++    @warn "[sea_ice] air_ice_fluxes is not \"core\": the run's air–ice drag is not constant; the wind work uses $energetics_air_drag"
++energetics_wind_dir = atmosphere_wind_dir()
++energetics_wind = isempty(energetics_wind_dir) ? "JRA55-do" : "ERA5 in JRA55-do files ($energetics_wind_dir)"
++@info "Wind: $energetics_wind; air–ice drag $energetics_air_drag, ice–ocean drag $energetics_drag (top cell)"
++
++energetics_ccc = (Center(), Center(), Center())
++energetics_λ = [λnode(i, j, 1, energetics_grid, energetics_ccc...) for i in 1:energetics_Nx, j in 1:energetics_Ny]
++energetics_φ = [φnode(i, j, 1, energetics_grid, energetics_ccc...) for i in 1:energetics_Nx, j in 1:energetics_Ny]
++energetics_maps = Dict{Any, Any}()
++
++# The saved averages of a file: their iterations (keys) and times (s, the end of each window)
++function energetics_saved_times(path)
++    jldopen(path) do file
++        keys_ = sort(filter(!=("serialized"), keys(file["timeseries/t"])), by = s -> parse(Int, s))
++        keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
++    end
++end
++energetics_ice_keys, energetics_ice_times = energetics_saved_times(sea_ice_output_file)
++energetics_ocean_keys, energetics_ocean_times = energetics_saved_times(ocean_output_file)
++energetics_ocean_key = Dict(zip(energetics_ocean_times, energetics_ocean_keys))
++energetics_averages = [n for n in eachindex(energetics_ice_times)
++                       if energetics_ice_times[n] > 0 && haskey(energetics_ocean_key, energetics_ice_times[n])]
++isempty(energetics_averages) && error("No sea-ice average with an ocean average at the same time")
++energetics_start = DateTime(config["time"]["start_date"])
++energetics_dates = [energetics_start + Millisecond(round(Int, 1000 * energetics_ice_times[n])) - Day(1)
++                    for n in energetics_averages]
++
++# A saved 3-D face field at the cell centres, all levels: (Nx, Ny, Nz), level Nz at the top
++function energetics_levels_at_centres(a, dim)
++    hz = (size(a, 3) - energetics_Nz) ÷ 2
++    out = zeros(energetics_Nx, energetics_Ny, energetics_Nz)
++    for k in 1:energetics_Nz
++        out[:, :, k] .= saved_faces_at_centres(a[:, :, hz + k], energetics_Nx, energetics_Ny, dim)
++    end
++    return out
++end
++
++# ## Every average
++
++energetics_results = [Any[] for _ in energetics_sets]
++jldopen(sea_ice_output_file) do ice_file
++    jldopen(ocean_output_file) do ocean_file
++        for (t, n) in enumerate(energetics_averages)
++            ice(name)   = ice_file["timeseries/$name/$(energetics_ice_keys[n])"]
++            ocean(name) = ocean_file["timeseries/$name/$(energetics_ocean_key[energetics_ice_times[n]])"]
++            Nx, Ny, Nz = energetics_Nx, energetics_Ny, energetics_Nz
++            ℵ  = saved_centres(ice("ℵ"), Nx, Ny)
++            h  = saved_centres(ice("h"), Nx, Ny)
++            uᵢ = saved_faces_at_centres(ice("uᵢ"), Nx, Ny, 1)
++            vᵢ = saved_faces_at_centres(ice("vᵢ"), Nx, Ny, 2)
++            u3 = energetics_levels_at_centres(ocean("u"), 1)
++            v3 = energetics_levels_at_centres(ocean("v"), 2)
++            uₒ, vₒ = u3[:, :, Nz], v3[:, :, Nz]
++            wind_kw = isempty(energetics_wind_dir) ? dir_kw : (; dir = energetics_wind_dir)
++            τe, τn, _ = reanalysis_daily_wind_stress(MultiYearJRA55(), energetics_dates[t], energetics_λ, energetics_φ;
++                                                     maps = energetics_maps, drag = energetics_air_drag,
++                                                     air_density = sea_ice_energetics_settings.air_density, wind_kw...)
++            τx, τy = reanalysis_to_grid_axes(τe, τn, energetics_grid)
++            with_ice = map(x -> isfinite(x) && x > energetics_settings.extent_threshold, ℵ)
++            # The k-th cell from the surface of column (i, j): (Δz, u² + v²), nothing below the sea floor
++            cell(i, j, m) = (k = Nz - m + 1;
++                             (k < 1 || inactive_node(i, j, k, energetics_grid, energetics_ccc...) ||
++                              !isfinite(u3[i, j, k]) || !isfinite(v3[i, j, k])) ? nothing :
++                             (Float64(Δzᶜᶜᶜ(i, j, k, energetics_grid)), u3[i, j, k]^2 + v3[i, j, k]^2))
++            for (s, regions) in enumerate(energetics_sets)
++                terms = sea_ice_energetics(energetics_area, ℵ, h, uᵢ, vᵢ, uₒ, vₒ, τx, τy, regions;
++                                           energetics_settings..., drag = energetics_drag)
++                ke = ocean_kinetic_energy(energetics_area, with_ice, regions, Nz, cell)
++                push!(energetics_results[s], (; terms..., ocean_kinetic_energy = ke))
++            end
++            @info "Sea-ice energetics: $(Date(energetics_dates[t]))"
++        end
++    end
++end
++
++# ## Files and tables
++
++sea_ice_energetics_file(set) = joinpath(run_diagnostics_dir, "sea_ice_energetics_$(lowercase(set)).jld2")
++
++# GLORYS's days (analysis/glorys_sea_ice_energetics.jl), as a Dict date => entries; empty if not computed
++function energetics_glorys_days(set, dates)
++    days = Dict{Date, Any}()
++    for d in Date.(dates)
++        path = period_file("GLORYS", "sea_ice_energetics", set, string(d))
++        isfile(path) || continue
++        days[d] = jldopen(f -> Dict(k => f[k] for k in keys(f) if k != "dates"), path)
++    end
++    return days
++end
++
++energetics_month(d) = Date(year(d), month(d))
++energetics_bins = sea_ice_energetics_settings.depth_bins
++
++for (s, regions) in enumerate(energetics_sets)
++    results = [r for r in energetics_results[s]]
++    save_diagnostics(sea_ice_energetics_file(regions.set), results, regions, energetics_grid;
++                     dates = energetics_dates, times = energetics_ice_times[energetics_averages], average_hours = 24,
++                     settings = sea_ice_energetics_file_settings(energetics_settings; drag = energetics_drag,
++                                                                 air_drag = energetics_air_drag))
++    glorys = energetics_glorys_days(regions.set, energetics_dates)
++    with_glorys = length(glorys) == length(energetics_dates)
++    with_glorys || @info "GLORYS's energetics ($(regions.set)) cover $(length(glorys)) of the run's " *
++                         "$(length(energetics_dates)) days: GLORYS left out. analysis/glorys_sea_ice_energetics.jl --run $config_file"
++
++    T = length(results)
++    months = unique(energetics_month.(energetics_dates))
++    spans  = [(Dates.format(m, "yyyy-mm"), findall(d -> energetics_month(d) == m, energetics_dates)) for m in months]
++    length(spans) > 1 && push!(spans, ("Whole run", collect(1:T)))
++
++    # Means over a span of the daily values, leaving out days without ice in the region (NaN)
++    energetics_finite_mean(x) = (x = filter(isfinite, x); isempty(x) ? NaN : sum(x) / length(x))
++    energetics_run_mean(q, r, span) = energetics_finite_mean([getfield(results[t], q)[r] for t in span])
++    energetics_run_ke(b, r, span)   = energetics_finite_mean([results[t].ocean_kinetic_energy[b, r] for t in span])
++    energetics_glorys_mean(q, r, span) = energetics_finite_mean([glorys[Date(energetics_dates[t])][string(q)][r, 1] for t in span])
++    energetics_glorys_ke(b, r, span)   = energetics_finite_mean([glorys[Date(energetics_dates[t])]["ocean_kinetic_energy"][b, r, 1] for t in span])
++
++    io = IOBuffer()
++    println(io, "# Sea-ice energy budget and ocean kinetic energy under the ice: $experiment, $(regions.set) regions\n")
++    println(io, "Means of the daily values over each region's cells with ice (ℵ > $(energetics_settings.extent_threshold)), ",
++            "per m² of those cells (diagnostics/sea_ice_energetics.jl). Pₐ = ℵ τₐ·uᵢ (wind work), P_io = ℵ τ_io·uᵢ ",
++            "(work against the ocean) = P_o (reaches the ocean, ℵ τ_io·uₒ) + D_bl (ice–ocean boundary layer, ℵ ρₒ C_w |slip|³); ",
++            "R = Pₐ − P_io (internal stresses, tilt, d/dt K_ice, daily-mean error). Ratios are of the means. Turning: ",
++            "wind stress to ice drift, degrees clockwise (free drift ~20–40°).\n")
++    println(io, "Run: wind $energetics_wind, Cₐ $energetics_air_drag, C_w $energetics_drag against its top cell. ",
++            with_glorys ? "GLORYS: ERA5 winds (for its ERA-Interim), Cₐ and C_w as in analysis/glorys_sea_ice_energetics.jl, " *
++                          "against its 0.5 m level.\n" : "GLORYS: not computed for these days.\n")
++    println(io, "From daily means: Pₐ is mean(τₐ)·mean(uᵢ), and the cubic terms are smaller than the mean of the ",
++            "instantaneous ones; read differences larger than that bias only.\n")
++    for (label, span) in spans
++        @printf(io, "## %s (%s to %s)\n\n", label, Date(energetics_dates[first(span)]), Date(energetics_dates[last(span)]) + Day(1))
++        println(io, "### Ice energy budget (mW/m²; K_ice J/m²; τₐ mN/m²)\n")
++        println(io, "| Region | Model | K_ice | ℵτₐ | Turning | Pₐ | P_io | P_o | D_bl | R | P_io/Pₐ | P_o/Pₐ | R/Pₐ |")
++        println(io, "|---|---|---|---|---|---|---|---|---|---|---|---|---|")
++        for (r, code) in enumerate(regions.codes)
++            rows = Tuple{String, Function}[("run", q -> energetics_run_mean(q, r, span))]
++            with_glorys && push!(rows, ("GLORYS", q -> energetics_glorys_mean(q, r, span)))
++            isfinite(energetics_run_mean(:wind_work, r, span)) || continue
++            for (name, m) in rows
++                Pa = m(:wind_work)
++                @printf(io, "| %s %s | %s | %.1f | %.0f | %.0f° | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f |\n",
++                        code, regions.names[r], name, m(:ice_kinetic_energy), 1e3 * m(:wind_stress), m(:ice_turning),
++                        1e3 * Pa, 1e3 * m(:ocean_work_ice), 1e3 * m(:ocean_work), 1e3 * m(:interface_loss),
++                        1e3 * m(:residual), m(:ocean_work_ice) / Pa, m(:ocean_work) / Pa, m(:residual) / Pa)
++            end
++        end
++        println(io, "\n### Ocean kinetic energy under the ice, ½ρₒ∫|u|²dz by depth (J/m²)\n")
++        bin_names = ["$(Int(energetics_bins[b]))–$(Int(energetics_bins[b+1])) m" for b in 1:length(energetics_bins)-1]
++        println(io, "| Region | Model | ", join(bin_names, " | "), " |")
++        println(io, "|---|---|", repeat("---|", length(bin_names)))
++        for (r, code) in enumerate(regions.codes)
++            isfinite(energetics_run_ke(1, r, span)) || continue
++            run_row = [energetics_run_ke(b, r, span) for b in eachindex(bin_names)]
++            println(io, "| $code $(regions.names[r]) | run | ", join((@sprintf("%.2f", x) for x in run_row), " | "), " |")
++            if with_glorys
++                glorys_row = [energetics_glorys_ke(b, r, span) for b in eachindex(bin_names)]
++                println(io, "| | GLORYS | ", join((@sprintf("%.2f", x) for x in glorys_row), " | "), " |")
++                println(io, "| | run/GLORYS | ", join((@sprintf("%.2f", x / y) for (x, y) in zip(run_row, glorys_row)), " | "), " |")
++            end
++        end
++        println(io)
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figure_dir, "sea_ice_energetics_$(lowercase(regions.set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+diff --git a/diagnostics/reanalysis_winds.jl b/diagnostics/reanalysis_winds.jl
+new file mode 100644
+index 0000000..e328657
+--- /dev/null
++++ b/diagnostics/reanalysis_winds.jl
+@@ -0,0 +1,86 @@
++# Daily wind stress from a reanalysis's 10 m winds at the cells of any grid (the model's, GLORYS's): the mean over the 8
++# times 00, 03, …, 21 UTC of ρₐ C |U| U, U at the nearest point of the file's own grid. For
++# analysis/sea_ice_energetics.jl (JRA55-do, or the run's [atmosphere] wind_dir) and validation/glorys.jl (ERA5, as a
++# stand-in for GLORYS12's ERA-Interim). The files are read with NCDatasets on their own coordinates, as
++# analysis/wind_stress_over_ice.jl (patch 296: NumericalEarth's ERA5 Field over longitude (−180, 180) has its grid at
++# (−360, 0) while the data run from −180). Needs NumericalEarth loaded.
++
++using NumericalEarth
++using NumericalEarth.DataWrangling: Metadatum, BoundingBox, metadata_path, NCDatasets
++using NumericalEarth.DataWrangling.ERA5: ERA5HourlySingleLevel
++
++# The ERA5 download box: as panarctic-tools/sandbox/download_era5_winds.jl and analysis/wind_stress_over_ice.jl
++const reanalysis_era5_region = BoundingBox(longitude = (-180, 180), latitude = (43, 90))
++
++const reanalysis_netcdf_names = Dict((MultiYearJRA55, :eastward_velocity) => "uas",
++                                     (MultiYearJRA55, :northward_velocity) => "vas",
++                                     (ERA5HourlySingleLevel, :eastward_velocity) => "u10",
++                                     (ERA5HourlySingleLevel, :northward_velocity) => "v10")
++
++# One 10 m wind component at one time from its file: (longitudes, latitudes, data)
++function reanalysis_wind_read(name, dataset, date; region = nothing, dir = nothing)
++    kw = isnothing(dir) ? (;) : (; dir)
++    md = isnothing(region) ? Metadatum(name; dataset, date, kw...) : Metadatum(name; dataset, date, region, kw...)
++    path = metadata_path(md)
++    isfile(path) || error("No $path: download it first (ERA5: panarctic-tools/sandbox/download_era5_winds.jl)")
++    NCDatasets.Dataset(path) do ds
++        coordinate(names) = (k = findfirst(n -> haskey(ds, n), names); isnothing(k) && error("No $(names) in $path"); names[k])
++        λs = Float64.(ds[coordinate(("longitude", "lon"))][:])
++        φs = Float64.(ds[coordinate(("latitude", "lat"))][:])
++        var = ds[reanalysis_netcdf_names[(typeof(dataset), name)]]
++        dims = NCDatasets.dimnames(var)
++        (startswith(dims[1], "lon") && startswith(dims[2], "lat")) || error("Unexpected dimensions $dims in $path")
++        t = 1
++        if ndims(var) == 3 && size(var, 3) > 1
++            t = findfirst(==(date), ds[dims[3]][:])
++            isnothing(t) && error("$date is not in $path")
++        end
++        data = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, t] : var[:, :], NaN))
++        return λs, φs, data
++    end
++end
++
++# The nearest file point (i, j) of every target point, longitudes regular and round the globe
++function reanalysis_index_map(λs, φs, λ, φ)
++    Δλ = λs[2] - λs[1]
++    isapprox(length(λs) * Δλ, 360; atol = Δλ) || error("The wind file's longitudes do not go round the globe")
++    is = [mod(round(Int, (x - λs[1]) / Δλ), length(λs)) + 1 for x in λ]
++    js = [argmin(abs.(φs .- y)) for y in φ]
++    return is, js
++end
++
++"""
++    reanalysis_daily_wind_stress(dataset, day, λ, φ; maps, air_density, drag, region = nothing, dir = nothing)
++
++The day's mean wind stress ρₐ C |U| U (N/m², east and north) and mean wind speed (m/s) at the points (λ, φ) (arrays of
++the target cells' longitudes and latitudes), from the 8 three-hourly 10 m winds of `dataset` (`MultiYearJRA55()`, or
++`ERA5HourlySingleLevel()` with `region = reanalysis_era5_region`). `maps` (a Dict) keeps the index map, built once per
++dataset and target grid. East and north are the target grid's only if its cells are aligned with them (GLORYS's are;
++the model's are rotated: see reanalysis_to_grid_axes).
++"""
++function reanalysis_daily_wind_stress(dataset, day, λ, φ; maps, air_density, drag, region = nothing, dir = nothing)
++    τx, τy, U = zeros(size(λ)), zeros(size(λ)), zeros(size(λ))
++    for hour in 0:3:21
++        date = DateTime(day) + Hour(hour)
++        λs, φs, u = reanalysis_wind_read(:eastward_velocity, dataset, date; region, dir)
++        _, _, v   = reanalysis_wind_read(:northward_velocity, dataset, date; region, dir)
++        key = (typeof(dataset), size(λ))
++        haskey(maps, key) || (maps[key] = reanalysis_index_map(λs, φs, λ, φ))
++        is, js = maps[key]
++        ue = [u[is[c], js[c]] for c in CartesianIndices(is)]
++        vn = [v[is[c], js[c]] for c in CartesianIndices(is)]
++        speed = hypot.(ue, vn)
++        τx .+= air_density * drag .* speed .* ue ./ 8
++        τy .+= air_density * drag .* speed .* vn ./ 8
++        U  .+= speed ./ 8
++    end
++    return τx, τy, U
++end
++
++# East and north components on a rotated grid's own axes (the model's conformal-conic cells), as Oceananigans'
++# intrinsic_vector: x = e cos θ − n sin θ, y = e sin θ + n cos θ, θ = rotation_angle at the cell centre. Arrays (Nx, Ny).
++function reanalysis_to_grid_axes(e, n, grid)
++    g = grid isa ImmersedBoundaryGrid ? grid.underlying_grid : grid
++    θ = [Oceananigans.Operators.rotation_angle(i, j, g) for i in 1:size(e, 1), j in 1:size(e, 2)]
++    return e .* cos.(θ) .- n .* sin.(θ), e .* sin.(θ) .+ n .* cos.(θ)
++end
+diff --git a/diagnostics/sea_ice_energetics.jl b/diagnostics/sea_ice_energetics.jl
+new file mode 100644
+index 0000000..f7dae48
+--- /dev/null
++++ b/diagnostics/sea_ice_energetics.jl
+@@ -0,0 +1,115 @@
++# The sea ice's energy budget and the ocean's kinetic energy under it, by region (claude/sea-ice-investigation-plan.md,
++# 19 Dec: the ice is ~1.2–1.4× too fast with winds like GLORYS's; where does the wind's energy go in each model?).
++# For the model's daily means (analysis/sea_ice_energetics.jl) and GLORYS's (validation/glorys.jl
++# glorys_sea_ice_energetics!), with the same code, on plain 2-D arrays at the cell centres.
++#
++# The ice momentum equation dotted with the ice velocity uᵢ, per unit area of a cell (both models have one ice velocity:
++# LIM2's two layers and ClimaSeaIce's slab are layers of the thermodynamics only):
++#
++#   d/dt K_ice = Pₐ − P_io − D_int + P_tilt          K_ice = ½ ρᵢ ℵ h |uᵢ|²
++#
++#   wind_work         Pₐ   = ℵ τₐ · uᵢ                  the wind's work on the ice
++#   ocean_work_ice    P_io = ℵ τ_io · uᵢ                the ice's work against the ocean, which splits exactly into
++#   ocean_work        P_o  = ℵ τ_io · uₒ                  what reaches the ocean (kinetic energy of the ocean), and
++#   interface_loss    D_bl = ℵ ρₒ C_w |uᵢ − uₒ|³          what the ice–ocean boundary layer dissipates (P_io = P_o + D_bl)
++#   residual          R    = Pₐ − P_io                  internal stresses (D_int = σ : ε̇ ≥ 0, the rheology), the tilt's
++#                                                       work P_tilt (small), d/dt K_ice (small over a day) and the error
++#                                                       of daily means
++# with τₐ = ρₐ Cₐ |U| U (10 m wind U, not relative to the ice), τ_io = ρₒ C_w |uᵢ − uₒ| (uᵢ − uₒ) (no turning angle),
++# uₒ the ocean velocity of the level each model's ice drags against (the model's top cell; GLORYS's 0.5 m level).
++# Also ice_turning: the angle (degrees, positive clockwise) from the wind stress to the ice drift, from the area-weighted
++# sums of τₐ × uᵢ and τₐ · uᵢ: ~20–40° to the right in free drift (Nansen), in both models. A check that the wind and the
++# ice are in the same frame (the model's cells are rotated from east and north: reanalysis_to_grid_axes).
++# W/m² (and J/m² for K_ice); area-weighted means over the region's cells with ice (ℵ > extent_threshold), so a power
++# per m² of the region's ice-covered cells (each term carries ℵ: per m² of cell, not of ice).
++#
++# Daily means: τₐ is the mean of the wind's 8 three-hourly stresses, uᵢ and uₒ daily means, so Pₐ ≈ mean(τₐ) · mean(uᵢ),
++# not mean(τₐ · uᵢ), and the cubic terms are smaller than the means of the instantaneous ones. The same for both models,
++# but not by the same amount: read ratios between the terms and between the models, and only differences larger than
++# that (to be measured by the online budget, step 2 of the plan).
++#
++# The ocean's kinetic energy ½ ρₒ ∫ |u|² dz in depth bins (sea_ice_energetics_settings.depth_bins, m below the surface),
++# from the daily mean u, v at the cell centres, over the same cells with ice: J/m², a column shallower than a bin adds 0
++# below its sea floor (energy per m² of the region's ice-covered cells, as above).
++
++const sea_ice_energetics_settings = (; air_density = 1.225, ocean_density = 1026.0, ice_density = 900.0,
++                                       depth_bins = [0.0, 10.0, 25.0, 50.0, 100.0, 200.0, 500.0])
++
++function sea_ice_energetics(area, ℵ, h, uᵢ, vᵢ, uₒ, vₒ, τx, τy, regions; extent_threshold, drag,
++                            ρₒ = sea_ice_energetics_settings.ocean_density, ρᵢ = sea_ice_energetics_settings.ice_density)
++    R = length(regions.codes)
++    stats = (ice_kinetic_energy = fill(NaN, R), wind_stress = fill(NaN, R), wind_work = fill(NaN, R),
++             ocean_work_ice = fill(NaN, R), ocean_work = fill(NaN, R), interface_loss = fill(NaN, R),
++             residual = fill(NaN, R), ice_turning = fill(NaN, R), ice_area = zeros(R))
++    number(x) = isfinite(x) ? Float64(x) : 0.0
++    with_ice = number.(ℵ) .> extent_threshold
++    for (r, code) in enumerate(regions.codes)
++        cells = regions.masks[code] .& with_ice
++        any(cells) || continue
++        a  = area[cells]
++        c  = clamp.(number.(ℵ[cells]), 0, 1)
++        hi = max.(number.(h[cells]), 0)
++        ui, vi = number.(uᵢ[cells]), number.(vᵢ[cells])
++        uo, vo = number.(uₒ[cells]), number.(vₒ[cells])
++        tx, ty = number.(τx[cells]), number.(τy[cells])
++        su, sv = ui .- uo, vi .- vo
++        slip   = hypot.(su, sv)
++        τu, τv = ρₒ * drag .* slip .* su, ρₒ * drag .* slip .* sv   # the ice's stress on the ocean
++        weighted(x) = sum(a .* x) / sum(a)
++        stats.ice_kinetic_energy[r] = weighted(ρᵢ / 2 .* c .* hi .* (ui .^ 2 .+ vi .^ 2))
++        stats.wind_stress[r]    = weighted(c .* hypot.(tx, ty))
++        stats.wind_work[r]      = weighted(c .* (tx .* ui .+ ty .* vi))
++        stats.ocean_work_ice[r] = weighted(c .* (τu .* ui .+ τv .* vi))
++        stats.ocean_work[r]     = weighted(c .* (τu .* uo .+ τv .* vo))
++        stats.interface_loss[r] = weighted(c .* ρₒ .* drag .* slip .^ 3)
++        stats.residual[r]       = stats.wind_work[r] - stats.ocean_work_ice[r]
++        stats.ice_turning[r]    = -rad2deg(atan(sum(a .* c .* (tx .* vi .- ty .* ui)), sum(a .* c .* (tx .* ui .+ ty .* vi))))
++        stats.ice_area[r]       = sum(a)
++    end
++    return stats
++end
++
++"""
++    ocean_kinetic_energy(area, with_ice, regions, Ncells, cell; bins = sea_ice_energetics_settings.depth_bins)
++
++½ ρₒ ∫ |u|² dz in each depth bin, area-weighted mean over each region's columns where `with_ice`: a (bin, region) array,
++J/m². `cell(i, j, n)` gives the `n`-th cell of column (i, j) from the surface down as (thickness in m, u² + v²), or
++`nothing` where the column has ended (sea floor, land); `Ncells` the most cells a column has. One function for both
++grids: the model's (its partial bottom cells, analysis/sea_ice_energetics.jl) and GLORYS's levels (validation/glorys.jl).
++"""
++function ocean_kinetic_energy(area, with_ice, regions, Ncells, cell; bins = sea_ice_energetics_settings.depth_bins,
++                              ρₒ = sea_ice_energetics_settings.ocean_density)
++    B, R = length(bins) - 1, length(regions.codes)
++    energy = fill(NaN, B, R)
++    deepest = last(bins)
++    for (r, code) in enumerate(regions.codes)
++        columns = findall(regions.masks[code] .& with_ice)
++        isempty(columns) && continue
++        sums = zeros(B)
++        total_area = 0.0
++        for c in columns
++            i, j = Tuple(c)
++            A = area[i, j]
++            total_area += A
++            top = 0.0
++            for n in 1:Ncells
++                top ≥ deepest && break
++                this = cell(i, j, n)
++                isnothing(this) && break
++                Δz, speed² = this
++                for b in 1:B
++                    overlap = min(top + Δz, bins[b+1]) - max(top, bins[b])
++                    overlap > 0 && (sums[b] += A * ρₒ / 2 * speed² * overlap)
++                end
++                top += Δz
++            end
++        end
++        energy[:, r] .= sums ./ total_area
++    end
++    return energy
++end
++
++# The settings written with the diagnostics (the model's and GLORYS's must match to be compared)
++sea_ice_energetics_file_settings(settings; drag, air_drag) =
++    (; extent_threshold = settings.extent_threshold, depth_bins = sea_ice_energetics_settings.depth_bins,
++       ice_ocean_drag = Float64(drag), air_ice_drag = Float64(air_drag))
+diff --git a/validation/glorys.jl b/validation/glorys.jl
+index 6daf222..88f7537 100644
+--- a/validation/glorys.jl
++++ b/validation/glorys.jl
+@@ -405,6 +405,70 @@ function glorys_sea_ice_drift_split!(days; settings, set_names, top_depth, drag
+     end
+ end
+ 
++# ## Sea-ice energy budget and ocean kinetic energy under the ice (diagnostics/sea_ice_energetics.jl)
++
++"""
++    glorys_sea_ice_energetics!(days; settings, set_names, drag = 5e-3, air_drag = 1.63e-3, grid_date = first(days))
++
++GLORYS's `sea_ice_energetics` and `ocean_kinetic_energy` by region, every day of `days`, from its daily means of siconc,
++sithick, usi, vsi and the 3-D uo, vo on its own 1/12° cells (domain-wide box, regions inside the model domain), with
++the same code as the model's (analysis/sea_ice_energetics.jl): its ice–ocean stress with `drag` (LIM2's 5e-3) against
++its top level (0.5 m, as glorys_sea_ice_drift_split!), the wind work with ERA5's 10 m winds (a stand-in for GLORYS12's
++ERA-Interim forcing; downloaded beforehand by panarctic-tools/sandbox/download_era5_winds.jl) and `air_drag`, its cells
++aligned with east and north. Kept in <validation_dir>/GLORYS/sea_ice_energetics/<set>/<day>.jld2; days already there are
++skipped (all are computed again if a setting changes). Downloads the 3-D uo and vo of days not on disk (large). Needs
++domain.jl, diagnostics/sea_ice.jl, diagnostics/sea_ice_energetics.jl, diagnostics/reanalysis_winds.jl and
++validation_config.jl.
++"""
++function glorys_sea_ice_energetics!(days; settings, set_names, drag = 5e-3, air_drag = 1.63e-3, grid_date = first(days))
++    isempty(days) && return @info "GLORYS sea-ice energetics: no days"
++    region = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++    grid, _, _ = glorys_grid(region, first(glorys_periods([grid_date])); dataset = GLORYSDaily())
++    within = within_model_domain(grid)
++    sets   = [region_masks(grid; set, within) for set in set_names]
++    for regions in sets
++        save_dataset_regions("GLORYS", "sea_ice_energetics", regions, grid;
++                             settings = sea_ice_energetics_file_settings(settings; drag, air_drag))
++    end
++    area   = cell_areas(grid)
++    Nx, Ny = size(grid)[1:2]
++    ccc = (Center(), Center(), Center())
++    λ = [λnode(i, j, 1, grid, ccc...) for i in 1:Nx, j in 1:Ny]
++    φ = [φnode(i, j, 1, grid, ccc...) for i in 1:Nx, j in 1:Ny]
++    maps = Dict{Any, Any}()
++
++    for date in Date.(days)
++        todo = [s for (s, regions) in enumerate(sets)
++                if !isfile(period_file("GLORYS", "sea_ice_energetics", regions.set, string(date)))]
++        isempty(todo) && continue
++        read_on_grid(name) = (v = read_glorys(name, GLORYSDaily(), region; date);
++                              size(v.data)[1:2] == (Nx, Ny) || error("GLORYS's $name ($(size(v.data))) is not on the grid of its deptho ($Nx × $Ny)");
++                              v)
++        ℵ  = read_on_grid(:sea_ice_concentration).data
++        h  = read_on_grid(:sea_ice_thickness).data
++        uᵢ = read_on_grid(:sea_ice_u_velocity).data
++        vᵢ = read_on_grid(:sea_ice_v_velocity).data
++        u3 = read_on_grid(:u_velocity)
++        v3 = read_on_grid(:v_velocity)
++        zf = glorys_level_interfaces(u3.depth)
++        Nk = size(u3.data, 3)
++        τx, τy, _ = reanalysis_daily_wind_stress(ERA5HourlySingleLevel(), date, λ, φ; maps, region = reanalysis_era5_region,
++                                                 air_density = sea_ice_energetics_settings.air_density, drag = air_drag)
++        with_ice = map(x -> isfinite(x) && x > settings.extent_threshold, ℵ)
++        cell(i, j, n) = ((n > Nk || !isfinite(u3.data[i, j, n]) || !isfinite(v3.data[i, j, n])) ? nothing :
++                         (zf[n+1] - zf[n], u3.data[i, j, n]^2 + v3.data[i, j, n]^2))
++        for s in todo
++            regions = sets[s]
++            terms = sea_ice_energetics(area, ℵ, h, uᵢ, vᵢ, u3.data[:, :, 1], v3.data[:, :, 1], τx, τy, regions;
++                                       settings..., drag)
++            ke = ocean_kinetic_energy(area, with_ice, regions, Nk, cell)
++            save_dataset_period("GLORYS", "sea_ice_energetics", regions.set, string(date),
++                                [(; terms..., ocean_kinetic_energy = ke)]; dates = [date])
++        end
++        @info "GLORYS sea-ice energetics: $date"
++    end
++end
++
+ # ## Heat to lose before freezing (diagnostics/surface_heat.jl)
+ 
+ """
+-- 
+2.43.0
+
