@@ -1,0 +1,30 @@
+From ebefa0b1281a539e676c07d9538ffb5415bdc9f9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 17:39:48 -0500
+Subject: [PATCH] 315: sea_ice_energetics_online.jl reads 309's dates as
+ DateTime strings
+
+save_diagnostics writes the dates as strings of DateTimes ("2005-09-01T00:00:00"); Date() of such a string fails
+("extra characters at the end"). Parse as DateTime, then take the Date.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ analysis/sea_ice_energetics_online.jl | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/analysis/sea_ice_energetics_online.jl b/analysis/sea_ice_energetics_online.jl
+index 0ea73bf..0fdfef9 100644
+--- a/analysis/sea_ice_energetics_online.jl
++++ b/analysis/sea_ice_energetics_online.jl
+@@ -76,7 +76,7 @@ for (s, regions) in enumerate(online_sets)
+     online_term(name, r, span) = online_mean(online_region_values[findfirst(==(name), online_names), r, span])
+     # 309's daily-mean estimate of the same run, if computed: R/Pₐ on the same days
+     online_offline_path = joinpath(run_diagnostics_dir, "sea_ice_energetics_$(lowercase(regions.set)).jld2")
+-    online_offline = isfile(online_offline_path) ? jldopen(f -> (; dates = Date.(f["dates"]), wind_work = f["wind_work"],
++    online_offline = isfile(online_offline_path) ? jldopen(f -> (; dates = Date.(DateTime.(f["dates"])), wind_work = f["wind_work"],
+                                                      residual = f["residual"]), online_offline_path) : nothing
+     function online_offline_ratio(r, span)
+         isnothing(online_offline) && return NaN
+-- 
+2.43.0
+
