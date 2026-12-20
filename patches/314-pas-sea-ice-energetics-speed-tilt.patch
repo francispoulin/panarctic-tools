@@ -1,0 +1,358 @@
+From 3c4fd83684cc0041a0e360e8a029437426c8b080 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 21:44:10 -0500
+Subject: [PATCH] 314: sea-ice energy budget by ice speed, and the sea-surface
+ tilt's work, run and GLORYS
+
+Both budgets must close, so GLORYS's extra ~30 % "residual" (310) is a real term. Two of the candidates are now
+measured from the daily means, for both models: the tilt's work -rho_i aleph h g grad(eta).u_i (the model's eta on
+its curvilinear cells; GLORYS's zos, constrained by altimetry, on its lon-lat cells), and the comparison at the same
+ice speed (classes 0-5, 5-10, 10-15, 15-20, >20 cm/s within basins, shelves, CAA), so the model's faster ice does not
+decide it. sea_ice_energetics gains tilt_work (when the gradient is given); speed_classes, centred_gradient.
+analysis/sea_ice_energetics_concentration.jl and analysis/glorys_sea_ice_energetics_concentration.jl compute both
+families (GLORYS's 310 cache, without tilt, is computed again).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ analysis/sea_ice_energetics_concentration.jl | 102 ++++++++++++-------
+ diagnostics/sea_ice_energetics.jl            |  54 +++++++++-
+ validation/glorys.jl                         |  53 ++++++----
+ 3 files changed, 147 insertions(+), 62 deletions(-)
+
+diff --git a/analysis/sea_ice_energetics_concentration.jl b/analysis/sea_ice_energetics_concentration.jl
+index 46b82c0..b8bb6b6 100644
+--- a/analysis/sea_ice_energetics_concentration.jl
++++ b/analysis/sea_ice_energetics_concentration.jl
+@@ -8,7 +8,9 @@
+ #   julia --project=. analysis/sea_ice_energetics_concentration.jl config.toml
+ #
+ # As analysis/sea_ice_energetics.jl (same winds, rotation, coefficients) but with the ocean's top level only (no
+-# kinetic energy by depth), so lighter. Writes sea_ice_energetics_concentration.md (figure folder). CPU.
++# kinetic energy by depth), so lighter. Patch 314: also classes of ice speed (the same speed in both models), and the
++# sea-surface tilt's work from the daily mean η (GLORYS's zos). Writes sea_ice_energetics_concentration.md (figure
++# folder). CPU.
+ 
+ include("../config.jl")
+ include("../validation_config.jl")
+@@ -19,7 +21,8 @@ include("../diagnostics/reanalysis_winds.jl")
+ 
+ using Oceananigans
+ using Oceananigans.OutputReaders: OnDisk
+-using Oceananigans.Grids: λnode, φnode
++using Oceananigans.Grids: λnode, φnode, inactive_node
++using Oceananigans.Operators: Δxᶠᶜᶜ, Δyᶜᶠᶜ
+ using Dates, JLD2, Printf
+ 
+ isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: run panarctic.jl $config_file first")
+@@ -44,6 +47,12 @@ classes_ccc = (Center(), Center(), Center())
+ classes_λ = [λnode(i, j, 1, classes_grid, classes_ccc...) for i in 1:classes_Nx, j in 1:classes_Ny]
+ classes_φ = [φnode(i, j, 1, classes_grid, classes_ccc...) for i in 1:classes_Nx, j in 1:classes_Ny]
+ classes_maps = Dict{Any, Any}()
++# Distances between neighbouring cell centres (for ∇η, in the cells' own axes like uᵢ, vᵢ) and the wet columns
++classes_west  = [Δxᶠᶜᶜ(i,     j, 1, classes_grid) for i in 1:classes_Nx, j in 1:classes_Ny]
++classes_east  = [Δxᶠᶜᶜ(i + 1, j, 1, classes_grid) for i in 1:classes_Nx, j in 1:classes_Ny]
++classes_south = [Δyᶜᶠᶜ(i, j,     1, classes_grid) for i in 1:classes_Nx, j in 1:classes_Ny]
++classes_north = [Δyᶜᶠᶜ(i, j + 1, 1, classes_grid) for i in 1:classes_Nx, j in 1:classes_Ny]
++classes_wet   = [!inactive_node(i, j, classes_Nz, classes_grid, classes_ccc...) for i in 1:classes_Nx, j in 1:classes_Ny]
+ 
+ function classes_saved_times(path)
+     jldopen(path) do file
+@@ -62,8 +71,9 @@ classes_dates = [classes_start + Millisecond(round(Int, 1000 * classes_ice_times
+ 
+ # ## Every average
+ 
+-classes_results = Any[]
+-classes_codes = String[]
++classes_families = ("CONC" => "concentration", "SPEED" => "ice speed")
++classes_results = (Any[], Any[])
++classes_codes = (String[], String[])
+ jldopen(sea_ice_output_file) do ice_file
+     jldopen(ocean_output_file) do ocean_file
+         for (t, n) in enumerate(classes_averages)
+@@ -81,10 +91,14 @@ jldopen(sea_ice_output_file) do ice_file
+                                                      maps = classes_maps, drag = classes_air_drag,
+                                                      air_density = sea_ice_energetics_settings.air_density, wind_kw...)
+             τx, τy = reanalysis_to_grid_axes(τe, τn, classes_grid)
+-            classes = concentration_classes(classes_pan, ℵ)
+-            isempty(classes_codes) && append!(classes_codes, classes.codes)
+-            push!(classes_results, sea_ice_energetics(classes_area, ℵ, h, uᵢ, vᵢ, uₒ, vₒ, τx, τy, classes;
+-                                                      classes_settings..., drag = classes_drag))
++            η = saved_centres(ocean("η"), Nx, Ny)
++            η[.!classes_wet] .= NaN
++            ∂η∂x, ∂η∂y = centred_gradient(η, classes_west, classes_east, classes_south, classes_north)
++            for (f, classes) in enumerate((concentration_classes(classes_pan, ℵ), speed_classes(classes_pan, uᵢ, vᵢ)))
++                isempty(classes_codes[f]) && append!(classes_codes[f], classes.codes)
++                push!(classes_results[f], sea_ice_energetics(classes_area, ℵ, h, uᵢ, vᵢ, uₒ, vₒ, τx, τy, classes;
++                                                             classes_settings..., drag = classes_drag, ∂η∂x, ∂η∂y))
++            end
+             @info "Sea-ice energetics by concentration: $(Date(classes_dates[t]))"
+         end
+     end
+@@ -92,18 +106,21 @@ end
+ 
+ # ## GLORYS's days and the table
+ 
+-classes_glorys = Dict{Date, Any}()
+-for d in Date.(classes_dates)
+-    path = period_file("GLORYS", "sea_ice_energetics_concentration", "CONC", string(d))
++classes_glorys = (Dict{Date, Any}(), Dict{Date, Any}())
++for (f, (set, _)) in enumerate(classes_families), d in Date.(classes_dates)
++    path = period_file("GLORYS", "sea_ice_energetics_concentration", set, string(d))
+     isfile(path) || continue
+-    classes_glorys[d] = jldopen(f -> Dict(k => f[k] for k in keys(f)), path)
++    file_values = jldopen(file -> Dict(k => file[k] for k in keys(file)), path)
++    get(file_values, "with_tilt", false) && (classes_glorys[f][d] = file_values)   # older files (310) have no tilt
+ end
+-classes_with_glorys = length(classes_glorys) == length(classes_dates)
++classes_with_glorys = all(length(g) == length(classes_dates) for g in classes_glorys)
+ classes_with_glorys ||
+-    @info "GLORYS by concentration covers $(length(classes_glorys)) of the run's $(length(classes_dates)) days: " *
++    @info "GLORYS by class (with tilt) covers $(length.(classes_glorys)) of the run's $(length(classes_dates)) days: " *
+           "left out. analysis/glorys_sea_ice_energetics_concentration.jl --run $config_file"
+-classes_with_glorys && (classes_glorys[Date(first(classes_dates))]["codes"] == classes_codes ||
+-    error("GLORYS's classes ($(classes_glorys[Date(first(classes_dates))]["codes"])) are not the run's"))
++for f in eachindex(classes_families)
++    classes_with_glorys && (classes_glorys[f][Date(first(classes_dates))]["codes"] == classes_codes[f] ||
++        error("GLORYS's classes ($(classes_glorys[f][Date(first(classes_dates))]["codes"])) are not the run's"))
++end
+ 
+ classes_month(d) = Date(year(d), month(d))
+ classes_spans = [(Dates.format(m, "yyyy-mm"), findall(d -> classes_month(d) == m, classes_dates))
+@@ -116,37 +133,44 @@ function classes_weighted(values, areas)
+     any(keep) || return NaN
+     return sum(values[keep] .* areas[keep]) / sum(areas[keep])
+ end
+-classes_run(q, c, span)    = classes_weighted([getfield(classes_results[t], q)[c] for t in span],
+-                                              [classes_results[t].ice_area[c] for t in span])
+-classes_gl(q, c, span)     = classes_weighted([classes_glorys[Date(classes_dates[t])][string(q)][c, 1] for t in span],
+-                                              [classes_glorys[Date(classes_dates[t])]["ice_area"][c, 1] for t in span])
++classes_run(f, q, c, span) = classes_weighted([getfield(classes_results[f][t], q)[c] for t in span],
++                                              [classes_results[f][t].ice_area[c] for t in span])
++classes_gl(f, q, c, span)  = classes_weighted([classes_glorys[f][Date(classes_dates[t])][string(q)][c, 1] for t in span],
++                                              [classes_glorys[f][Date(classes_dates[t])]["ice_area"][c, 1] for t in span])
+ classes_area_km2(get_area, c, span) = sum(get_area(t, c) for t in span) / length(span) / 1e6   # mean, km²
+ 
+ classes_io = IOBuffer()
+-println(classes_io, "# Sea-ice energy budget by ice concentration: $experiment\n")
+-println(classes_io, "As sea_ice_energetics_pan.md, over classes of ice concentration ℵ within groups of PAN regions ",
+-        "(BASINS = EUBA + AMBA; SHELVES = BRTS, KARA, LPES, CHSH; CAA = CACH), each day's class from its own ℵ. ",
+-        "Means over the days weighted by the class's ice area. Internal stress (rheology, strength ∝ exp(−20 (1 − ℵ))) ",
+-        "should make R/Pₐ rise with ℵ; a different ice–ocean drag would leave it about flat.\n")
++println(classes_io, "# Sea-ice energy budget by ice concentration and by ice speed: $experiment\n")
++println(classes_io, "As sea_ice_energetics_pan.md, over classes of ice concentration ℵ and of ice speed within groups of PAN ",
++        "regions (BASINS = EUBA + AMBA; SHELVES = BRTS, KARA, LPES, CHSH; CAA = CACH), each day's class from its own ",
++        "fields. Means over the days weighted by the class's ice area. Internal stress (strength ∝ exp(−20 (1 − ℵ))) ",
++        "should make R/Pₐ rise with ℵ; a different ice–ocean drag would leave it about flat. Speed classes compare ",
++        "the two models' ice moving at the same speed. Pₜ: the sea-surface tilt's work −ρᵢℵh g∇η·uᵢ from the daily ",
++        "mean η (GLORYS: zos); (R + Pₜ)/Pₐ: the share left for internal stresses once the tilt is counted.\n")
+ println(classes_io, "Run: wind $classes_wind, Cₐ $classes_air_drag, C_w $classes_drag against its top cell. ",
+         classes_with_glorys ? "GLORYS: ERA5 winds, Cₐ 1.63e-3, C_w 5e-3 against its 0.5 m level (assumed: its namelist is not published).\n" :
+                               "GLORYS: not computed for these days.\n")
+-for (label, span) in classes_spans
+-    @printf(classes_io, "## %s (%s to %s)\n\n", label, Date(classes_dates[first(span)]), Date(classes_dates[last(span)]) + Day(1))
+-    println(classes_io, "| Class | Model | Mean area (10³ km²) | Turning | Pₐ (mW/m²) | P_o/Pₐ | D_bl/Pₐ | R/Pₐ |")
+-    println(classes_io, "|---|---|---|---|---|---|---|---|")
+-    for (c, code) in enumerate(classes_codes)
+-        rows = Tuple{String, Function, Function}[("run", q -> classes_run(q, c, span), (t, k) -> classes_results[t].ice_area[k])]
+-        classes_with_glorys && push!(rows, ("GLORYS", q -> classes_gl(q, c, span),
+-                                            (t, k) -> classes_glorys[Date(classes_dates[t])]["ice_area"][k, 1]))
+-        for (name, m, get_area) in rows
+-            Pa = m(:wind_work)
+-            @printf(classes_io, "| %s | %s | %.0f | %.0f° | %.2f | %.2f | %.2f | %.2f |\n", code, name,
+-                    classes_area_km2(get_area, c, span) / 1e3, m(:ice_turning), 1e3 * Pa,
+-                    m(:ocean_work) / Pa, m(:interface_loss) / Pa, m(:residual) / Pa)
++for (f, (set, family)) in enumerate(classes_families)
++    println(classes_io, "# By $family\n")
++    for (label, span) in classes_spans
++        @printf(classes_io, "## %s (%s to %s)\n\n", label, Date(classes_dates[first(span)]), Date(classes_dates[last(span)]) + Day(1))
++        println(classes_io, "| Class | Model | Mean area (10³ km²) | Turning | Pₐ (mW/m²) | P_o/Pₐ | D_bl/Pₐ | R/Pₐ | Pₜ/Pₐ | (R + Pₜ)/Pₐ |")
++        println(classes_io, "|---|---|---|---|---|---|---|---|---|---|")
++        for (c, code) in enumerate(classes_codes[f])
++            rows = Tuple{String, Function, Function}[("run", q -> classes_run(f, q, c, span),
++                                                      (t, k) -> classes_results[f][t].ice_area[k])]
++            classes_with_glorys && push!(rows, ("GLORYS", q -> classes_gl(f, q, c, span),
++                                                (t, k) -> classes_glorys[f][Date(classes_dates[t])]["ice_area"][k, 1]))
++            for (name, m, get_area) in rows
++                Pa = m(:wind_work)
++                @printf(classes_io, "| %s | %s | %.0f | %.0f° | %.2f | %.2f | %.2f | %.2f | %.3f | %.2f |\n", code, name,
++                        classes_area_km2(get_area, c, span) / 1e3, m(:ice_turning), 1e3 * Pa,
++                        m(:ocean_work) / Pa, m(:interface_loss) / Pa, m(:residual) / Pa,
++                        m(:tilt_work) / Pa, (m(:residual) + m(:tilt_work)) / Pa)
++            end
+         end
++        println(classes_io)
+     end
+-    println(classes_io)
+ end
+ classes_table = String(take!(classes_io))
+ print(classes_table)
+diff --git a/diagnostics/sea_ice_energetics.jl b/diagnostics/sea_ice_energetics.jl
+index 2e14343..ec58ecd 100644
+--- a/diagnostics/sea_ice_energetics.jl
++++ b/diagnostics/sea_ice_energetics.jl
+@@ -17,6 +17,9 @@
+ #                                                       of daily means
+ # with τₐ = ρₐ Cₐ |U| U (10 m wind U, not relative to the ice), τ_io = ρₒ C_w |uᵢ − uₒ| (uᵢ − uₒ) (no turning angle),
+ # uₒ the ocean velocity of the level each model's ice drags against (the model's top cell; GLORYS's 0.5 m level).
++# tilt_work (patch 314): Pₜ = −ρᵢ ℵ h g ∇η · uᵢ, the work of the sea-surface tilt, from the daily mean η (both models
++# publish it: GLORYS's zos is constrained by altimetry), when ∂η∂x, ∂η∂y are given (in the same axes as uᵢ); NaN
++# otherwise. With it the budget reads Pₐ + Pₜ = P_io + D_int (+ d/dt K_ice and the daily-mean error).
+ # Also ice_turning: the angle (degrees, positive clockwise) from the wind stress to the ice drift, from the area-weighted
+ # sums of τₐ × uᵢ and τₐ · uᵢ: ~20–40° to the right in free drift (Nansen), in both models. A check that the wind and the
+ # ice are in the same frame (the model's cells are rotated from east and north: reanalysis_to_grid_axes).
+@@ -36,11 +39,12 @@ const sea_ice_energetics_settings = (; air_density = 1.225, ocean_density = 1026
+                                        depth_bins = [0.0, 10.0, 25.0, 50.0, 100.0, 200.0, 500.0])
+ 
+ function sea_ice_energetics(area, ℵ, h, uᵢ, vᵢ, uₒ, vₒ, τx, τy, regions; extent_threshold, drag,
+-                            ρₒ = sea_ice_energetics_settings.ocean_density, ρᵢ = sea_ice_energetics_settings.ice_density)
++                            ρₒ = sea_ice_energetics_settings.ocean_density, ρᵢ = sea_ice_energetics_settings.ice_density,
++                            ∂η∂x = nothing, ∂η∂y = nothing, g = 9.81)
+     R = length(regions.codes)
+     stats = (ice_kinetic_energy = fill(NaN, R), wind_stress = fill(NaN, R), wind_work = fill(NaN, R),
+              ocean_work_ice = fill(NaN, R), ocean_work = fill(NaN, R), interface_loss = fill(NaN, R),
+-             residual = fill(NaN, R), ice_turning = fill(NaN, R), ice_area = zeros(R))
++             residual = fill(NaN, R), ice_turning = fill(NaN, R), tilt_work = fill(NaN, R), ice_area = zeros(R))
+     number(x) = isfinite(x) ? Float64(x) : 0.0
+     with_ice = number.(ℵ) .> extent_threshold
+     for (r, code) in enumerate(regions.codes)
+@@ -64,6 +68,10 @@ function sea_ice_energetics(area, ℵ, h, uᵢ, vᵢ, uₒ, vₒ, τx, τy, regi
+         stats.interface_loss[r] = weighted(c .* ρₒ .* drag .* slip .^ 3)
+         stats.residual[r]       = stats.wind_work[r] - stats.ocean_work_ice[r]
+         stats.ice_turning[r]    = -rad2deg(atan(sum(a .* c .* (tx .* vi .- ty .* ui)), sum(a .* c .* (tx .* ui .+ ty .* vi))))
++        if !isnothing(∂η∂x)
++            gx, gy = number.(∂η∂x[cells]), number.(∂η∂y[cells])   # cells without a gradient (coasts) add 0
++            stats.tilt_work[r] = weighted(-ρᵢ * g .* c .* hi .* (gx .* ui .+ gy .* vi))
++        end
+         stats.ice_area[r]       = sum(a)
+     end
+     return stats
+@@ -146,3 +154,45 @@ function concentration_classes(pan, ℵ; groups = sea_ice_energetics_concentrati
+     end
+     return (; set = "CONC", codes, names = codes, masks)
+ end
++
++# ## By ice speed and the sea-surface slope (patch 314)
++
++# Classes of ice speed (m/s) within the same groups: compares the two models' ice moving at the same speed, so that
++# the ~1.3× faster ice of the model does not decide the comparison
++const sea_ice_energetics_speed_edges = [0.0, 0.05, 0.10, 0.15, 0.20, Inf]
++
++function speed_classes(pan, uᵢ, vᵢ; groups = sea_ice_energetics_concentration_groups,
++                       edges = sea_ice_energetics_speed_edges)
++    speed = hypot.(uᵢ, vᵢ)
++    codes = String[]
++    masks = Dict{String, BitMatrix}()
++    for (group, members) in groups
++        present = [pan.masks[c] for c in members if haskey(pan.masks, c)]
++        isempty(present) && continue
++        in_group = reduce(.|, present)
++        for b in 1:length(edges)-1
++            code = isinf(edges[b+1]) ? @sprintf("%s > %.0f cm/s", group, 100edges[b]) :
++                                       @sprintf("%s %.0f–%.0f cm/s", group, 100edges[b], 100edges[b+1])
++            push!(codes, code)
++            masks[code] = in_group .& map(x -> isfinite(x) && edges[b] ≤ x < edges[b+1], speed)
++        end
++    end
++    return (; set = "SPEED", codes, names = codes, masks)
++end
++
++"""
++    centred_gradient(η, west, east, south, north)
++
++∂η/∂x, ∂η/∂y at the cell centres by centred differences: (η[i+1] − η[i−1]) / (west[i, j] + east[i, j]), `west` and
++`east` the distances from the centre of cell i to those of its neighbours (likewise in y). NaN at the edges and where
++a neighbour has no value (land).
++"""
++function centred_gradient(η, west, east, south, north)
++    Nx, Ny = size(η)
++    gx, gy = fill(NaN, Nx, Ny), fill(NaN, Nx, Ny)
++    for j in 1:Ny, i in 1:Nx
++        1 < i < Nx && (gx[i, j] = (η[i+1, j] - η[i-1, j]) / (west[i, j] + east[i, j]))
++        1 < j < Ny && (gy[i, j] = (η[i, j+1] - η[i, j-1]) / (south[i, j] + north[i, j]))
++    end
++    return gx, gy
++end
+diff --git a/validation/glorys.jl b/validation/glorys.jl
+index ba914b3..a3aef11 100644
+--- a/validation/glorys.jl
++++ b/validation/glorys.jl
+@@ -472,23 +472,25 @@ end
+ """
+     glorys_sea_ice_energetics_by_concentration!(days; settings, drag = 5e-3, air_drag = 1.63e-3, grid_date = first(days))
+ 
+-GLORYS's `sea_ice_energetics` over classes of ice concentration within groups of PAN regions (concentration_classes,
+-diagnostics/sea_ice_energetics.jl), every day of `days`, as glorys_sea_ice_energetics! (same coefficients, ERA5
+-winds, its 0.5 m level) without the ocean's kinetic energy. Kept in
+-<validation_dir>/GLORYS/sea_ice_energetics_concentration/conc/<day>.jld2 with its coefficients and class edges; a day
+-whose file has other ones is computed again.
++GLORYS's `sea_ice_energetics` over classes of ice concentration and of ice speed within groups of PAN regions
++(concentration_classes, speed_classes, diagnostics/sea_ice_energetics.jl), with the tilt work from its daily zos
++(patch 314), every day of `days`, as glorys_sea_ice_energetics! (same coefficients, ERA5 winds, its 0.5 m level) without
++the ocean's kinetic energy. Kept in <validation_dir>/GLORYS/sea_ice_energetics_concentration/{conc,speed}/<day>.jld2 with
++its coefficients and class edges; a day whose files have other ones is computed again.
+ """
+ function glorys_sea_ice_energetics_by_concentration!(days; settings, drag = 5e-3, air_drag = 1.63e-3,
+                                                      grid_date = first(days))
+-    isempty(days) && return @info "GLORYS sea-ice energetics by concentration: no days"
++    isempty(days) && return @info "GLORYS sea-ice energetics by class: no days"
+     stored = (; ice_ocean_drag = Float64(drag), air_ice_drag = Float64(air_drag),
+                 extent_threshold = Float64(settings.extent_threshold),
+-                edges = Float64.(sea_ice_energetics_concentration_edges))
++                edges = Float64.(sea_ice_energetics_concentration_edges),
++                speed_edges = Float64.(sea_ice_energetics_speed_edges), with_tilt = true)
+     up_to_date(path) = isfile(path) &&
+         jldopen(f -> all(haskey(f, string(k)) && f[string(k)] == v for (k, v) in pairs(stored)), path)
+     todo = [d for d in Date.(days)
+-            if !up_to_date(period_file("GLORYS", "sea_ice_energetics_concentration", "CONC", string(d)))]
+-    isempty(todo) && return @info "GLORYS sea-ice energetics by concentration: all $(length(days)) days already there"
++            if !all(up_to_date(period_file("GLORYS", "sea_ice_energetics_concentration", set, string(d)))
++                    for set in ("CONC", "SPEED"))]
++    isempty(todo) && return @info "GLORYS sea-ice energetics by class: all $(length(days)) days already there"
+     region = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
+     grid, _, _ = glorys_grid(region, first(glorys_periods([grid_date])); dataset = GLORYSDaily())
+     pan  = region_masks(grid; set = "PAN", within = within_model_domain(grid))
+@@ -501,20 +503,29 @@ function glorys_sea_ice_energetics_by_concentration!(days; settings, drag = 5e-3
+     for date in todo
+         read_on_grid(name) = (v = read_glorys(name, GLORYSDaily(), region; date);
+                               size(v.data)[1:2] == (Nx, Ny) || error("GLORYS's $name ($(size(v.data))) is not on the grid of its deptho ($Nx × $Ny)");
+-                              v.data)
+-        ℵ  = read_on_grid(:sea_ice_concentration)
+-        h  = read_on_grid(:sea_ice_thickness)
+-        uᵢ = read_on_grid(:sea_ice_u_velocity)
+-        vᵢ = read_on_grid(:sea_ice_v_velocity)
+-        uₒ = read_on_grid(:u_velocity)[:, :, 1]
+-        vₒ = read_on_grid(:v_velocity)[:, :, 1]
++                              v)
++        ℵ  = read_on_grid(:sea_ice_concentration).data
++        h  = read_on_grid(:sea_ice_thickness).data
++        uᵢ = read_on_grid(:sea_ice_u_velocity).data
++        vᵢ = read_on_grid(:sea_ice_v_velocity).data
++        uₒ = read_on_grid(:u_velocity).data[:, :, 1]
++        vₒ = read_on_grid(:v_velocity).data[:, :, 1]
++        ssh = read_on_grid(:free_surface)
++        # ∇η on its lon–lat cells, east and north (as usi, vsi)
++        R  = 6.371e6
++        Δλ = deg2rad(ssh.lon[2] - ssh.lon[1])
++        Δφ = deg2rad(ssh.lat[2] - ssh.lat[1])
++        dx = [R * cosd(ssh.lat[j]) * Δλ for i in 1:Nx, j in 1:Ny]
++        dy = fill(R * Δφ, Nx, Ny)
++        ∂η∂x, ∂η∂y = centred_gradient(ssh.data, dx, dx, dy, dy)
+         τx, τy, _ = reanalysis_daily_wind_stress(ERA5HourlySingleLevel(), date, λ, φ; maps, region = reanalysis_era5_region,
+                                                  air_density = sea_ice_energetics_settings.air_density, drag = air_drag)
+-        classes = concentration_classes(pan, ℵ)
+-        terms = sea_ice_energetics(area, ℵ, h, uᵢ, vᵢ, uₒ, vₒ, τx, τy, classes; settings..., drag)
+-        save_dataset_period("GLORYS", "sea_ice_energetics_concentration", "CONC", string(date), [terms];
+-                            dates = [date], codes = classes.codes, pairs(stored)...)
+-        @info "GLORYS sea-ice energetics by concentration: $date"
++        for classes in (concentration_classes(pan, ℵ), speed_classes(pan, uᵢ, vᵢ))
++            terms = sea_ice_energetics(area, ℵ, h, uᵢ, vᵢ, uₒ, vₒ, τx, τy, classes; settings..., drag, ∂η∂x, ∂η∂y)
++            save_dataset_period("GLORYS", "sea_ice_energetics_concentration", classes.set, string(date), [terms];
++                                dates = [date], codes = classes.codes, pairs(stored)...)
++        end
++        @info "GLORYS sea-ice energetics by class: $date"
+     end
+ end
+ 
+-- 
+2.43.0
+
