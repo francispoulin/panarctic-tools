@@ -1,0 +1,482 @@
+From d303ce2410818dc4e0681eacec07c6dfcab9ae29 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 18:03:43 -0500
+Subject: [PATCH] 318: Ekman check of the stress under the ice, run and GLORYS
+ (how much of the wind's push reaches the ocean)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+diagnostics/ekman_stress.jl: τ_est = ρₒ f ẑ × M_E, M_E = ∫ (u − u(−H)) dz over the top H (30, 50, 80 m),
+per compact-ice cell (ℵ ≥ 0.9) and day; regression coefficients against the wind's stress τₐ and against
+each model's own surface stress τ_s = ℵ τ_io + (1 − ℵ) τₐ, totals and anomalies (each cell's mean over its
+days removed: steady geostrophic shear out), for EUBA, AMBA, BASINS, SHELVES, CAA.
+analysis/glorys_ekman_stress.jl --run config (GLORYS per day, cached in validation_dir), then
+analysis/ekman_stress_check.jl config (the run, table with GLORYS). The run's τ_est/τ_s calibrates the
+estimator; GLORYS's over the run's says whether its coupling is the assumed one or stronger (314: ~1.4×).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ analysis/ekman_stress_check.jl  | 175 ++++++++++++++++++++++++++++++++
+ analysis/glorys_ekman_stress.jl |  95 +++++++++++++++++
+ diagnostics/ekman_stress.jl     | 164 ++++++++++++++++++++++++++++++
+ 3 files changed, 434 insertions(+)
+ create mode 100644 analysis/ekman_stress_check.jl
+ create mode 100644 analysis/glorys_ekman_stress.jl
+ create mode 100644 diagnostics/ekman_stress.jl
+
+diff --git a/analysis/ekman_stress_check.jl b/analysis/ekman_stress_check.jl
+new file mode 100644
+index 0000000..7c76aa7
+--- /dev/null
++++ b/analysis/ekman_stress_check.jl
+@@ -0,0 +1,175 @@
++# The Ekman check of the stress under the ice (diagnostics/ekman_stress.jl, patch 318): how much of the wind's push
++# reaches each model's ocean, measured from the ocean's ageostrophic transport, the run beside GLORYS. Decides whether
++# GLORYS's ice–ocean coupling is the assumed one (C_w 5e-3 against its 0.5 m level, no turning) or ~1.4× stronger, as
++# its energy budget implies (314), without Mercator's namelist. Prediction: claude/sea-ice-investigation-plan.md, 20 Dec.
++#
++#   empty!(Base.ARGS); push!(Base.ARGS, "config_sep2005_15km_nz50_ice_ref_heatflux_lim2g_era5winds.toml")
++#   @eval module EkmanCheck1; include("analysis/ekman_stress_check.jl"); end
++#
++# GLORYS first (analysis/glorys_ekman_stress.jl --run, same config): days without its file are left out of GLORYS's
++# columns. Reads arctic_sea_ice.jld2 (ℵ, uᵢ, vᵢ) and arctic_ocean.jld2 (3-D u, v) from `output_dir`, the run's winds
++# (JRA55-do, or its wind_dir: use the ERA5-wind twin, whose winds are GLORYS's stand-in) as 309. τ_s: the run's C_w
++# (ice_ocean_drag_coefficient, 5.5e-3) against its top cell, as the model's ocean is driven.
++# Writes ekman_stress.jld2 (diagnostics folder) and ekman_stress.md (figure folder): per group (EUBA, AMBA, BASINS,
++# SHELVES, CAA) and depth H, total and anomaly versions, the ratios τ_est/τₐ (the wind's push reaching the ocean) and
++# τ_est/τ_s (the estimate against each model's assumed stress), angles, cell-days. CPU, ~the time of 309.
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../diagnostics/sea_ice.jl")
++include("../diagnostics/sea_ice_energetics.jl")
++include("../diagnostics/reanalysis_winds.jl")
++include("../diagnostics/ekman_stress.jl")
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Grids: λnode, φnode, inactive_node
++using Oceananigans.Operators: Δzᶜᶜᶜ
++using Dates, JLD2, Printf
++
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: run panarctic.jl $config_file first")
++isfile(ocean_output_file)   || error("No ocean output $ocean_output_file: run panarctic.jl $config_file first")
++config["output"]["average_hours"] == 24 || error("ekman_stress_check.jl expects daily averages")
++
++ekman_grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++ekman_Nx, ekman_Ny = size(ekman_grid)[1:2]
++ekman_Nz   = Int(config["grid"]["Nz"])
++ekman_area = cell_areas(ekman_grid)
++ekman_pan  = region_masks(ekman_grid; set = "PAN")
++ekman_selection = ekman_stress_cells(ekman_pan)
++ekman_ice_config = get(config, "sea_ice", Dict{String, Any}())
++ekman_drag     = Float64(get(ekman_ice_config, "ice_ocean_drag_coefficient", 5.5e-3))   # as panarctic.jl
++ekman_air_drag = 1.63e-3   # the same Cₐ as GLORYS's column, so τₐ is the same quantity in both
++ekman_wind_dir = atmosphere_wind_dir()
++ekman_wind = isempty(ekman_wind_dir) ? "JRA55-do" : "ERA5 in JRA55-do files ($ekman_wind_dir)"
++isempty(ekman_wind_dir) && @warn "The run's winds are JRA55-do, GLORYS's column uses ERA5: τ_est/τₐ compares across " *
++                                 "models only with the ERA5-wind twin"
++ekman_ccc = (Center(), Center(), Center())
++ekman_λ = [λnode(i, j, 1, ekman_grid, ekman_ccc...) for i in 1:ekman_Nx, j in 1:ekman_Ny]
++ekman_φ = [φnode(i, j, 1, ekman_grid, ekman_ccc...) for i in 1:ekman_Nx, j in 1:ekman_Ny]
++ekman_Δz = [Float64(Δzᶜᶜᶜ(i, j, k, ekman_grid)) for i in 1:ekman_Nx, j in 1:ekman_Ny, k in 1:ekman_Nz]
++ekman_maps = Dict{Any, Any}()
++
++function ekman_saved_times(path)
++    jldopen(path) do file
++        keys_ = sort(filter(!=("serialized"), keys(file["timeseries/t"])), by = s -> parse(Int, s))
++        keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
++    end
++end
++ekman_ice_keys, ekman_ice_times = ekman_saved_times(sea_ice_output_file)
++ekman_ocean_keys, ekman_ocean_times = ekman_saved_times(ocean_output_file)
++ekman_ocean_key = Dict(zip(ekman_ocean_times, ekman_ocean_keys))
++ekman_averages = [n for n in eachindex(ekman_ice_times) if ekman_ice_times[n] > 0 && haskey(ekman_ocean_key, ekman_ice_times[n])]
++isempty(ekman_averages) && error("No sea-ice average with an ocean average at the same time")
++ekman_start = DateTime(config["time"]["start_date"])
++ekman_dates = [Date(ekman_start + Millisecond(round(Int, 1000 * ekman_ice_times[n])) - Day(1)) for n in ekman_averages]
++
++# A saved 3-D face field at the cell centres, all levels: (Nx, Ny, Nz), level Nz at the top (as 309)
++function ekman_levels_at_centres(a, dim)
++    hz = (size(a, 3) - ekman_Nz) ÷ 2
++    out = zeros(ekman_Nx, ekman_Ny, ekman_Nz)
++    for k in 1:ekman_Nz
++        out[:, :, k] .= saved_faces_at_centres(a[:, :, hz + k], ekman_Nx, ekman_Ny, dim)
++    end
++    return out
++end
++
++# ## The run's days
++
++ekman_run_days = Any[]
++jldopen(sea_ice_output_file) do ice_file
++    jldopen(ocean_output_file) do ocean_file
++        for (t, n) in enumerate(ekman_averages)
++            ice(name)   = ice_file["timeseries/$name/$(ekman_ice_keys[n])"]
++            ocean(name) = ocean_file["timeseries/$name/$(ekman_ocean_key[ekman_ice_times[n]])"]
++            Nx, Ny, Nz = ekman_Nx, ekman_Ny, ekman_Nz
++            ℵ  = saved_centres(ice("ℵ"), Nx, Ny)
++            uᵢ = saved_faces_at_centres(ice("uᵢ"), Nx, Ny, 1)
++            vᵢ = saved_faces_at_centres(ice("vᵢ"), Nx, Ny, 2)
++            u3 = ekman_levels_at_centres(ocean("u"), 1)
++            v3 = ekman_levels_at_centres(ocean("v"), 2)
++            wind_kw = isempty(ekman_wind_dir) ? dir_kw : (; dir = ekman_wind_dir)
++            τe, τn, _ = reanalysis_daily_wind_stress(MultiYearJRA55(), ekman_dates[t], ekman_λ, ekman_φ;
++                                                     maps = ekman_maps, drag = ekman_air_drag,
++                                                     air_density = sea_ice_energetics_settings.air_density, wind_kw...)
++            τx, τy = reanalysis_to_grid_axes(τe, τn, ekman_grid)   # the cell axes of the saved velocities
++            function model_column(i, j)
++                column = Tuple{Float64, Float64, Float64}[]
++                for k in Nz:-1:1
++                    (inactive_node(i, j, k, ekman_grid, ekman_ccc...) || !isfinite(u3[i, j, k]) || !isfinite(v3[i, j, k])) && break
++                    push!(column, (ekman_Δz[i, j, k], u3[i, j, k], v3[i, j, k]))
++                end
++                return column
++            end
++            push!(ekman_run_days, ekman_stress_day(ekman_selection.cells, ekman_area, ekman_φ, ℵ, uᵢ, vᵢ,
++                                                   u3[:, :, Nz], v3[:, :, Nz], τx, τy, model_column; drag = ekman_drag))
++            @info "Ekman stress: $(ekman_dates[t])"
++        end
++    end
++end
++
++# ## GLORYS's days (analysis/glorys_ekman_stress.jl), the same dates
++
++ekman_glorys_paths = [period_file("GLORYS", "ekman_stress", "cells", string(d)) for d in ekman_dates]
++ekman_glorys_days = Any[]
++ekman_glorys_member, ekman_glorys_names = nothing, nothing
++for path in filter(isfile, ekman_glorys_paths)
++    jldopen(path) do f
++        f["ice_ocean_drag"] == 5e-3 && f["depths"] == Float64.(ekman_stress_settings.depths) ||
++            error("$path: other settings; run analysis/glorys_ekman_stress.jl --run $config_file again")
++        push!(ekman_glorys_days, (; area = f["area"], ℵ = f["ℵ"], τa = f["τa"], τs = f["τs"], τe = f["τe"]))
++        global ekman_glorys_member = BitMatrix(f["member"])
++        global ekman_glorys_names  = f["names"]
++    end
++end
++@info "GLORYS: $(length(ekman_glorys_days)) of the run's $(length(ekman_dates)) days" *
++      (length(ekman_glorys_days) < length(ekman_dates) ? " (analysis/glorys_ekman_stress.jl --run $config_file)" : "")
++
++ekman_run = ekman_stress_regressions(ekman_run_days, ekman_selection.member; names = ekman_selection.names)
++ekman_glorys = isempty(ekman_glorys_days) ? nothing :
++               ekman_stress_regressions(ekman_glorys_days, ekman_glorys_member; names = ekman_glorys_names)
++
++jldopen(joinpath(run_diagnostics_dir, "ekman_stress.jld2"), "w") do f
++    f["run"] = Dict(string(k) => v for (k, v) in pairs(ekman_run))
++    isnothing(ekman_glorys) || (f["glorys"] = Dict(string(k) => v for (k, v) in pairs(ekman_glorys)))
++    f["dates"] = string.(ekman_dates)
++    f["glorys_days"] = length(ekman_glorys_days)
++    f["settings"] = Dict(string(k) => v for (k, v) in pairs(ekman_stress_settings))
++end
++
++# ## Table
++
++ekman_io = IOBuffer()
++println(ekman_io, "# Ekman check of the stress under the ice: $experiment\n")
++println(ekman_io, "τ_est = ρₒ f ẑ × M_E (M_E = ∫ (u − u(−H)) dz over the top H m) against the wind's stress τₐ ",
++        "(Cₐ $ekman_air_drag, run: $ekman_wind; GLORYS: ERA5) and each model's own surface stress τ_s = ℵ τ_io + (1 − ℵ) τₐ ",
++        "(run: C_w $ekman_drag against its top cell; GLORYS: C_w 5e-3 against its 0.5 m level, as 309–314). ",
++        "Compact ice (ℵ ≥ $(ekman_stress_settings.minimum_concentration)), daily means $(first(ekman_dates)) to ",
++        "$(last(ekman_dates)); GLORYS $(length(ekman_glorys_days)) days. r = Σ A τ_est·τ_ref / Σ A |τ_ref|²; angle from ",
++        "τ_ref to τ_est, degrees anticlockwise. Anomaly: each cell's own mean over its days removed (removes steady ",
++        "geostrophic shear). Read the run's τ_est/τ_s first: the estimator's calibration (1 if perfect). GLORYS's ",
++        "τ_est/τ_s over the run's: its real coupling over the assumed one.\n")
++for version in ("anomaly", "total")
++    println(ekman_io, "## $(uppercasefirst(version))\n")
++    println(ekman_io, "| Group | H (m) | Model | cell-days | mean τₐ (mN/m²) | τ_est/τₐ | angle | τ_est/τ_s | angle | GLORYS/run (τ_est/τ_s) |")
++    println(ekman_io, "|---|---|---|---|---|---|---|---|---|---|")
++    for (g, name) in enumerate(ekman_run.names), (d, H) in enumerate(ekman_run.depths)
++        rows = [("run", ekman_run, g)]
++        gg = isnothing(ekman_glorys) ? nothing : findfirst(==(name), ekman_glorys.names)
++        isnothing(gg) || push!(rows, ("GLORYS", ekman_glorys, gg))
++        for (label, r, k) in rows
++            r[Symbol("cell_days_", version)][k, d] > 0 || continue
++            ratio = label == "GLORYS" ?
++                @sprintf("%.2f", ekman_glorys[Symbol("r_own_", version)][gg, d] / ekman_run[Symbol("r_own_", version)][g, d]) : ""
++            @printf(ekman_io, "| %s | %.0f | %s | %d | %.0f | %.2f | %.0f° | %.2f | %.0f° | %s |\n", name, H, label,
++                    r[Symbol("cell_days_", version)][k, d], 1e3 * r.mean_wind_stress[k, d],
++                    r[Symbol("r_wind_", version)][k, d], r[Symbol("angle_wind_", version)][k, d],
++                    r[Symbol("r_own_", version)][k, d], r[Symbol("angle_own_", version)][k, d], ratio)
++        end
++    end
++    println(ekman_io)
++end
++ekman_table = String(take!(ekman_io))
++print(ekman_table)
++write(joinpath(figure_dir, "ekman_stress.md"), ekman_table)
++@info "Wrote $(joinpath(figure_dir, "ekman_stress.md")) and $(joinpath(run_diagnostics_dir, "ekman_stress.jld2"))"
+diff --git a/analysis/glorys_ekman_stress.jl b/analysis/glorys_ekman_stress.jl
+new file mode 100644
+index 0000000..f689d5b
+--- /dev/null
++++ b/analysis/glorys_ekman_stress.jl
+@@ -0,0 +1,95 @@
++# GLORYS's daily values for the Ekman check of the stress under the ice (diagnostics/ekman_stress.jl, patch 318), every
++# day of a run (or --from up to, not including, --to), for analysis/ekman_stress_check.jl to put beside the run's. Kept
++# in <validation_dir>/GLORYS/ekman_stress/cells/<day>.jld2 (per cell of the EUBA, AMBA, shelf and Archipelago regions,
++# within the model domain: ℵ, τₐ, τ_s, τ_est at each depth; ~15–20 MB a day), shared by all runs; days already there
++# with the same depths and drag are skipped.
++#
++#   empty!(Base.ARGS); append!(Base.ARGS, ["--run", "config_sep2005_15km_nz50_ice_ref_heatflux_lim2g_era5winds.toml"])
++#   @eval module GlorysEkman1; include("analysis/glorys_ekman_stress.jl"); end
++#
++# Reads per day siconc, usi, vsi and the 3-D uo, vo over the analyses' domain-wide box (on disk for Sep–Oct 2005 since
++# 309) and ERA5's 10 m winds (as 309). τ_s: ice–ocean drag 5e-3 against the 0.5 m level, no turning angle (LIM2's
++# reference, as 309–314), air–ice drag 1.63e-3. No GPU.
++
++include("../validation_config.jl")
++
++using Dates
++
++include("../domain.jl")
++include("../diagnostics/ocean_content.jl")
++include("../diagnostics/ts_profiles.jl")
++include("../diagnostics/sea_ice.jl")
++include("../diagnostics/sea_ice_transport.jl")
++include("../diagnostics/sea_ice_drift_split.jl")
++include("../diagnostics/sea_ice_energetics.jl")
++include("../diagnostics/reanalysis_winds.jl")
++include("../diagnostics/ekman_stress.jl")
++include("../validation/glorys.jl")
++
++glorys_ekman_run = command_line_option("run")
++glorys_ekman_days = if !isnothing(glorys_ekman_run)
++    run_toml = TOML.parsefile(glorys_ekman_run)
++    from, to = DateTime(run_toml["time"]["start_date"]), DateTime(run_toml["time"]["end_date"])
++    collect(Date(from):Day(1):Date(to - Millisecond(1)))
++else
++    from, to = command_line_option("from"), command_line_option("to")
++    (isnothing(from) || isnothing(to)) && error("Which days? --run config.toml, or --from and --to")
++    collect(Date(from):Day(1):Date(to) - Day(1))
++end
++
++function glorys_ekman_stress!(days; drag = 5e-3, air_drag = 1.63e-3, grid_date = first(days))
++    stored = (; depths = Float64.(ekman_stress_settings.depths), ice_ocean_drag = Float64(drag),
++                air_ice_drag = Float64(air_drag))
++    up_to_date(path) = isfile(path) &&
++        jldopen(f -> all(haskey(f, string(k)) && f[string(k)] == v for (k, v) in pairs(stored)), path)
++    todo = [d for d in Date.(days) if !up_to_date(period_file("GLORYS", "ekman_stress", "cells", string(d)))]
++    isempty(todo) && return @info "GLORYS Ekman stress: all $(length(days)) days already there"
++
++    region = BoundingBox(longitude = (-180, 180), latitude = (φ_south, 90))
++    grid, _, _ = glorys_grid(region, first(glorys_periods([grid_date])); dataset = GLORYSDaily())
++    pan  = region_masks(grid; set = "PAN", within = within_model_domain(grid))
++    selection = ekman_stress_cells(pan)
++    area = cell_areas(grid)
++    Nx, Ny = size(grid)[1:2]
++    ccc = (Center(), Center(), Center())
++    λ = [λnode(i, j, 1, grid, ccc...) for i in 1:Nx, j in 1:Ny]
++    φ = [φnode(i, j, 1, grid, ccc...) for i in 1:Nx, j in 1:Ny]
++    maps = Dict{Any, Any}()
++    @info "GLORYS Ekman stress: $(length(selection.cells)) cells, $(length(todo)) days to do"
++
++    for date in todo
++        read_on_grid(name) = (v = read_glorys(name, GLORYSDaily(), region; date);
++                              size(v.data)[1:2] == (Nx, Ny) || error("GLORYS's $name ($(size(v.data))) is not on the grid of its deptho ($Nx × $Ny)");
++                              v)
++        ℵ  = read_on_grid(:sea_ice_concentration).data
++        uᵢ = read_on_grid(:sea_ice_u_velocity).data
++        vᵢ = read_on_grid(:sea_ice_v_velocity).data
++        u3 = read_on_grid(:u_velocity)
++        v3 = read_on_grid(:v_velocity)
++        zf = glorys_level_interfaces(u3.depth)
++        Nk = size(u3.data, 3)
++        τx, τy, _ = reanalysis_daily_wind_stress(ERA5HourlySingleLevel(), date, λ, φ; maps, region = reanalysis_era5_region,
++                                                 air_density = sea_ice_energetics_settings.air_density, drag = air_drag)
++        function glorys_column(i, j)
++            column = Tuple{Float64, Float64, Float64}[]
++            for n in 1:Nk
++                u, v = u3.data[i, j, n], v3.data[i, j, n]
++                (isfinite(u) && isfinite(v)) || break
++                push!(column, (zf[n+1] - zf[n], u, v))
++            end
++            return column
++        end
++        day = ekman_stress_day(selection.cells, area, φ, ℵ, uᵢ, vᵢ, u3.data[:, :, 1], v3.data[:, :, 1], τx, τy,
++                               glorys_column; drag)
++        jldopen(period_file("GLORYS", "ekman_stress", "cells", string(date)), "w") do file
++            foreach(((k, v),) -> file[string(k)] = v, pairs(day))
++            file["member"] = Matrix(selection.member)
++            file["names"]  = selection.names
++            file["date"]   = string(date)
++            foreach(((k, v),) -> file[string(k)] = v, pairs(stored))
++        end
++        @info "GLORYS Ekman stress: $date"
++    end
++end
++
++glorys_ekman_stress!(glorys_ekman_days)
+diff --git a/diagnostics/ekman_stress.jl b/diagnostics/ekman_stress.jl
+new file mode 100644
+index 0000000..4e5286f
+--- /dev/null
++++ b/diagnostics/ekman_stress.jl
+@@ -0,0 +1,164 @@
++# How much of the wind's push reaches the ocean under the ice, measured from the ocean itself (patch 318;
++# claude/sea-ice-investigation-plan.md, 20 Dec). The surface stress τ that reaches the ocean sets the ageostrophic
++# (Ekman) transport of the layer above the depth H it reaches:
++#
++#     f ẑ × M_E = τ / ρₒ   →   τ_est = ρₒ f (−M_Ey, M_Ex),     M_E = ∫_{−H}^{0} (u − u(−H)) dz
++#
++# u(−H) stands for the flow below the Ekman layer (geostrophic, assumed the same at −H as above it). The same estimator
++# for both models, from their daily means: the model (its stress known exactly, so it calibrates the estimator) and
++# GLORYS (its stress not published: C_w, turning angle and reference velocity unknown). Two references:
++#
++#   τₐ    the wind's stress on the cell (ρₐ Cₐ |U| U, same Cₐ over ice and water): what each model's ocean would get
++#         with no ice. ρₒ f M_E · τₐ / |τₐ|² is the fraction of the wind's push reaching the ocean; with the same winds,
++#         the two models' fractions compare directly.
++#   τ_s   each model's own surface stress as the analyses compute it, ℵ τ_io + (1 − ℵ) τₐ, τ_io = ρₒ C_w |uᵢ − uₒ| (uᵢ − uₒ)
++#         against its reference level (the model's top cell, C_w from the config; GLORYS's 0.5 m level, C_w 5e-3).
++#         The model's ratio to it says how good the estimator is; GLORYS's ratio to it says whether its real coupling
++#         is the assumed one (≈ the model's ratio) or stronger (≈ 1.4× it: patch 314's inference).
++#
++# Regression coefficients over a group of cells and days, area-weighted: r = Σ A τ_est·τ_ref / Σ A |τ_ref|², and the
++# angle from τ_ref to τ_est (degrees, anticlockwise; ~0 if the estimate is a stress). Only compact ice (ℵ ≥
++# minimum_concentration), so the open-water part (with Cₐ for the water too) is ≤ 10 %. Two versions:
++#   total      the daily values themselves
++#   anomaly    each cell's departure from its own mean over the days it is used, for M_E and τ alike: removes the
++#              persistent geostrophic shear of the upper ocean (the Beaufort Gyre's halocline), which the total version
++#              takes for Ekman transport where it lines up with the mean wind. The response to the day-to-day winds.
++# Three depths H (ekman_stress_settings.depths): a ratio that holds across them is the Ekman layer's; one that grows
++# with H picks up geostrophic shear. Columns shallower than H (no level centre below it) are left out at that H.
++# Daily means: the inertial oscillation (12.4–13 h) is not removed by a 24 h mean; it averages out over the days. The
++# tendency ∂M/∂t is neglected (small over a day against f M).
++
++const ekman_stress_settings = (; depths = [30.0, 50.0, 80.0], minimum_concentration = 0.9, minimum_days = 10,
++                                 ocean_density = 1026.0, Ω = 7.2921e-5)
++
++const ekman_stress_groups = ("EUBA" => ("EUBA",), "AMBA" => ("AMBA",), "BASINS" => ("EUBA", "AMBA"),
++                             "SHELVES" => ("BRTS", "KARA", "LPES", "CHSH"), "CAA" => ("CACH",))
++
++coriolis_parameter(φ) = 2 * ekman_stress_settings.Ω * sind(φ)
++
++# The cells of each group in a PAN region set: (cells = CartesianIndex list of the union, member = Bool (cell, group))
++function ekman_stress_cells(pan; groups = ekman_stress_groups)
++    in_group = map(groups) do (_, members)
++        present = [pan.masks[c] for c in members if haskey(pan.masks, c)]
++        isempty(present) ? falses(size(first(values(pan.masks)))) : reduce(.|, present)
++    end
++    cells = findall(reduce(.|, collect(in_group)))
++    member = BitMatrix([g[c] for c in cells, g in in_group])
++    return (; cells, member, names = [first(g) for g in groups])
++end
++
++"""
++    ekman_transport(column, H)
++
++(M_Ex, M_Ey) = ∫_{−H}^{0} (u − u(−H)) dz (m²/s) of one water column, `column` = [(Δz, u, v), …] from the surface down;
++u(−H) linear between the level centres around −H. (NaN, NaN) if no level centre lies below −H.
++"""
++function ekman_transport(column, H)
++    tops = cumsum([0.0; [c[1] for c in column]])
++    centres = [tops[n] + column[n][1] / 2 for n in eachindex(column)]
++    below = findfirst(≥(H), centres)
++    (isnothing(below) || below == 1) && return (NaN, NaN)
++    w = (H - centres[below-1]) / (centres[below] - centres[below-1])
++    uH = (1 - w) * column[below-1][2] + w * column[below][2]
++    vH = (1 - w) * column[below-1][3] + w * column[below][3]
++    Mx = My = 0.0
++    for n in eachindex(column)
++        overlap = min(tops[n+1], H) - tops[n]
++        overlap > 0 || break
++        Mx += overlap * (column[n][2] - uH)
++        My += overlap * (column[n][3] - vH)
++    end
++    return (Mx, My)
++end
++
++"""
++    ekman_stress_day(cells, area, φ, ℵ, uᵢ, vᵢ, uₒ, vₒ, τx, τy, column; drag)
++
++One day's values at `cells` (Float32): ℵ, the wind stress τₐ (N, 2), the model's own surface stress τ_s (N, 2), and
++the Ekman estimate τ_est (N, H, 2) at each depth of ekman_stress_settings; `column(i, j)` gives the water column from the
++surface down as [(Δz, u, v), …]. Velocities and stresses in the same axes (the model's cell axes, or east–north).
++"""
++function ekman_stress_day(cells, area, φ, ℵ, uᵢ, vᵢ, uₒ, vₒ, τx, τy, column; drag,
++                          ρₒ = ekman_stress_settings.ocean_density, depths = ekman_stress_settings.depths)
++    N, D = length(cells), length(depths)
++    out = (; area = Float32[area[c] for c in cells], ℵ = fill(NaN32, N), τa = fill(NaN32, N, 2), τs = fill(NaN32, N, 2),
++             τe = fill(NaN32, N, D, 2))
++    for (n, c) in enumerate(cells)
++        a = ℵ[c]
++        isfinite(a) || continue
++        out.ℵ[n] = a
++        tx, ty = τx[c], τy[c]
++        out.τa[n, 1], out.τa[n, 2] = tx, ty
++        su, sv = uᵢ[c] - uₒ[c], vᵢ[c] - vₒ[c]
++        if isfinite(su) && isfinite(sv)
++            s = hypot(su, sv)
++            out.τs[n, 1] = a * ρₒ * drag * s * su + (1 - a) * tx
++            out.τs[n, 2] = a * ρₒ * drag * s * sv + (1 - a) * ty
++        end
++        col = column(c[1], c[2])
++        f = coriolis_parameter(φ[c])
++        for (d, H) in enumerate(depths)
++            Mx, My = ekman_transport(col, H)
++            out.τe[n, d, 1] = -ρₒ * f * My
++            out.τe[n, d, 2] =  ρₒ * f * Mx
++        end
++    end
++    return out
++end
++
++"""
++    ekman_stress_regressions(days, member; names)
++
++From a list of `ekman_stress_day` results over the same cells: per group (columns of `member`) and depth, for the
++total and anomaly versions, the regression coefficients of τ_est on τₐ and on τ_s, the angles, the mean |τₐ| and the
++number of cell-days. A NamedTuple of arrays (group, depth).
++"""
++function ekman_stress_regressions(days, member; names, settings = ekman_stress_settings)
++    N, D = size(first(days).τe)[1:2]
++    G, T = size(member, 2), length(days)
++    stack3(f) = cat((f(d) for d in days)...; dims = ndims(f(first(days))) + 1)   # time last
++    A  = Float64.(first(days).area)
++    ℵ  = stack3(d -> d.ℵ)                 # (N, T)
++    τa = stack3(d -> d.τa)                # (N, 2, T)
++    τs = stack3(d -> d.τs)
++    τe = stack3(d -> d.τe)                # (N, D, 2, T)
++
++    result(f) = [f(g, d) for g in 1:G, d in 1:D]
++    function sums(g, d, anomaly)
++        used = falses(N, T)
++        for t in 1:T, n in 1:N
++            used[n, t] = member[n, g] && ℵ[n, t] ≥ settings.minimum_concentration &&
++                         all(isfinite, (τa[n, 1, t], τa[n, 2, t], τs[n, 1, t], τs[n, 2, t], τe[n, d, 1, t], τe[n, d, 2, t]))
++        end
++        mean_of(x, n) = (ts = findall(view(used, n, :)); isempty(ts) ? 0.0 : sum(Float64(x[t]) for t in ts) / length(ts))
++        S = zeros(9)   # e·a, a·a, e×a, e·s, s·s, e×s, A|a|, count, A
++        for n in 1:N
++            ts = findall(view(used, n, :))
++            (isempty(ts) || (anomaly && length(ts) < settings.minimum_days)) && continue
++            m = anomaly ? (mean_of(view(τe, n, d, 1, :), n), mean_of(view(τe, n, d, 2, :), n),
++                           mean_of(view(τa, n, 1, :), n), mean_of(view(τa, n, 2, :), n),
++                           mean_of(view(τs, n, 1, :), n), mean_of(view(τs, n, 2, :), n)) : ntuple(_ -> 0.0, 6)
++            for t in ts
++                ex, ey = τe[n, d, 1, t] - m[1], τe[n, d, 2, t] - m[2]
++                ax, ay = τa[n, 1, t] - m[3], τa[n, 2, t] - m[4]
++                sx, sy = τs[n, 1, t] - m[5], τs[n, 2, t] - m[6]
++                S[1] += A[n] * (ex * ax + ey * ay); S[2] += A[n] * (ax^2 + ay^2); S[3] += A[n] * (ax * ey - ay * ex)
++                S[4] += A[n] * (ex * sx + ey * sy); S[5] += A[n] * (sx^2 + sy^2); S[6] += A[n] * (sx * ey - sy * ex)
++                S[7] += A[n] * hypot(τa[n, 1, t], τa[n, 2, t]); S[8] += 1; S[9] += A[n]
++            end
++        end
++        return S
++    end
++    out = Dict{Symbol, Any}()
++    for (label, anomaly) in (("total", false), ("anomaly", true))
++        S = result((g, d) -> sums(g, d, anomaly))
++        out[Symbol("r_wind_", label)]     = map(s -> s[1] / s[2], S)
++        out[Symbol("angle_wind_", label)] = map(s -> rad2deg(atan(s[3], s[1])), S)
++        out[Symbol("r_own_", label)]      = map(s -> s[4] / s[5], S)
++        out[Symbol("angle_own_", label)]  = map(s -> rad2deg(atan(s[6], s[4])), S)
++        out[Symbol("cell_days_", label)]  = map(s -> s[8], S)
++        label == "total" && (out[:mean_wind_stress] = map(s -> s[7] / s[9], S))   # area-weighted mean |τₐ|, N/m²
++    end
++    ks = Tuple(sort(collect(keys(out))))
++    return merge((; names, depths = settings.depths), NamedTuple{ks}(Tuple(out[k] for k in ks)))
++end
+-- 
+2.43.0
+
