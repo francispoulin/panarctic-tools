@@ -1,0 +1,533 @@
+From 30aa30381e5d18b6695add30c63f701deaa86c09 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 18:25:18 -0500
+Subject: [PATCH] =?UTF-8?q?322:=20Day=203=20on=20the=20multi-GPU=20branch:?=
+ =?UTF-8?q?=20=5Fice=5Fref=20on=202=20GPUs,=20nz100=20(with=20and=20withou?=
+ =?UTF-8?q?t=20z=E2=82=80)=20on=202=20GPUs;=20z=E2=82=80=20and=20GLORYS=20?=
+ =?UTF-8?q?levels=20options?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Ports 321's ice_ocean_drag.jl ([sea_ice] ice_ocean_roughness) and vertical_grid.jl ([grid] vertical) to
+fjp/distributed-gpus. Configs (reference physics, Sep–Oct 2005, 15 km, sea-ice budget on): _ice_ref on 2 GPUs
+(Day 3 acceptance against the one-GPU run), _ice_ref_nz100 on 2 GPUs (out of memory on one A100 on 18 Dec),
+nz100 with z₀ = 3 cm on 2 GPUs and nz50 with z₀ = 3 cm on one GPU (grid independence of the z₀ drag).
+Predictions in the headers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ config_sep2005_15km_nz100_ice_ref_2gpus.toml  | 81 +++++++++++++++++++
+ ...g_sep2005_15km_nz100_ice_ref_z0_2gpus.toml | 81 +++++++++++++++++++
+ config_sep2005_15km_nz50_ice_ref_2gpus.toml   | 81 +++++++++++++++++++
+ config_sep2005_15km_nz50_ice_ref_z0.toml      | 81 +++++++++++++++++++
+ ice_ocean_drag.jl                             | 36 +++++++++
+ panarctic.jl                                  |  8 +-
+ setup.jl                                      |  3 +-
+ vertical_grid.jl                              | 52 ++++++++++++
+ 8 files changed, 419 insertions(+), 4 deletions(-)
+ create mode 100644 config_sep2005_15km_nz100_ice_ref_2gpus.toml
+ create mode 100644 config_sep2005_15km_nz100_ice_ref_z0_2gpus.toml
+ create mode 100644 config_sep2005_15km_nz50_ice_ref_2gpus.toml
+ create mode 100644 config_sep2005_15km_nz50_ice_ref_z0.toml
+ create mode 100644 ice_ocean_drag.jl
+ create mode 100644 vertical_grid.jl
+
+diff --git a/config_sep2005_15km_nz100_ice_ref_2gpus.toml b/config_sep2005_15km_nz100_ice_ref_2gpus.toml
+new file mode 100644
+index 0000000..fcb7e15
+--- /dev/null
++++ b/config_sep2005_15km_nz100_ice_ref_2gpus.toml
+@@ -0,0 +1,81 @@
++# Patch 322, multi-GPU roadmap Day 3: config_sep2005_15km_nz50_ice_ref.toml (fjp/sea-ice-physics, run on one GPU on
++# 17 Dec, analysed since) on the multi-GPU branch, reference physics, Sep–Oct 2005, 15 km.
++# THIS RUN: _ice_ref_nz100 (top cell 3.9 m) on 2 GPUs: out of memory on one 40 GB A100 on 18 Dec (day 5); about half
++# on each rank. Prediction: fits; against _ice_ref (7.8 m), basin ice speed +0 to +10 % (a thinner top cell moves
++# faster with the ice under a constant C_w: GLORYS's 0.5 m current is 1.6× its 0–7.8 m mean in EUBA), not −8 to −24 %
++# as the 15 Dec columns said. Then the constant C_w is grid-dependent, which the z₀ drag is meant to remove.
++#
++# On this branch (fjp/distributed-gpus) with a 2-GPU session: bash session.sh run two config_sep2005_15km_nz100_ice_ref_2gpus.toml
++# then (CPU): analysis/combine_rank_output.jl config_sep2005_15km_nz100_ice_ref_2gpus.toml (rank files)
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_nz100_ice_ref_2gpus"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++
++[parallel]
++partition = [2, 1]   # [Px, Py]: two GPUs, split in x (launch on 2 ranks)
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 100    # vertical levels (the reference base has 50; top cell 3.9 m)
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++vertical_mixing_closure = "NEMO"       # NEMO's TKE scheme, GLORYS12's (as the reference hindcast; the control used CATKE)
++nemo_parameters         = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults (nemo_tke_presets.jl)
++air_sea_fluxes          = "core"       # CORE bulk formulae over open water (as the reference hindcast and GLORYS12)
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 0       # off: not on a split grid yet. monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = false  # off: not on a split grid yet. true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_sep2005_15km_nz100_ice_ref_z0_2gpus.toml b/config_sep2005_15km_nz100_ice_ref_z0_2gpus.toml
+new file mode 100644
+index 0000000..dabe822
+--- /dev/null
++++ b/config_sep2005_15km_nz100_ice_ref_z0_2gpus.toml
+@@ -0,0 +1,81 @@
++# Patch 322, multi-GPU roadmap Day 3: config_sep2005_15km_nz50_ice_ref.toml (fjp/sea-ice-physics, run on one GPU on
++# 17 Dec, analysed since) on the multi-GPU branch, reference physics, Sep–Oct 2005, 15 km.
++# THIS RUN: nz100 with z₀ = 3 cm (C_w = 1.05e-2 on the 3.9 m top cell). With config_sep2005_15km_nz50_ice_ref_z0.toml
++# (nz50, z₀ 3 cm, C_w 7.63e-3, one GPU on this branch): grid independence of the z₀ drag. Prediction: basin ice speed
++# within ±5 % of the nz50 z₀ run, and both ~9–10 % below _ice_ref. A larger gap: a 7.8 m cell is past the log layer.
++#
++# On this branch (fjp/distributed-gpus) with a 2-GPU session: bash session.sh run two config_sep2005_15km_nz100_ice_ref_z0_2gpus.toml
++# then (CPU): analysis/combine_rank_output.jl config_sep2005_15km_nz100_ice_ref_z0_2gpus.toml (rank files)
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_nz100_ice_ref_z0_2gpus"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++
++[parallel]
++partition = [2, 1]   # [Px, Py]: two GPUs, split in x (launch on 2 ranks)
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 100    # vertical levels (the reference base has 50; top cell 3.9 m)
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++vertical_mixing_closure = "NEMO"       # NEMO's TKE scheme, GLORYS12's (as the reference hindcast; the control used CATKE)
++nemo_parameters         = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults (nemo_tke_presets.jl)
++air_sea_fluxes          = "core"       # CORE bulk formulae over open water (as the reference hindcast and GLORYS12)
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++ice_ocean_roughness = 0.03        # under-ice z₀ (m): C_w from the log law over the top cell (ice_ocean_drag.jl; Roy et al. 2015, Icepack)
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 0       # off: not on a split grid yet. monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = false  # off: not on a split grid yet. true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_sep2005_15km_nz50_ice_ref_2gpus.toml b/config_sep2005_15km_nz50_ice_ref_2gpus.toml
+new file mode 100644
+index 0000000..0b80d8a
+--- /dev/null
++++ b/config_sep2005_15km_nz50_ice_ref_2gpus.toml
+@@ -0,0 +1,81 @@
++# Patch 322, multi-GPU roadmap Day 3: config_sep2005_15km_nz50_ice_ref.toml (fjp/sea-ice-physics, run on one GPU on
++# 17 Dec, analysed since) on the multi-GPU branch, reference physics, Sep–Oct 2005, 15 km.
++# THIS RUN: _ice_ref itself on 2 GPUs. Accept: day-61 volume, the regional budget (sea_ice_regional_budget.jl), ice
++# speed by region (drift split) and the surface heat within the noise floor of the one-GPU run (the two branches run
++# the same code for this config; 1 vs 2 GPUs agreed to ~1e-8 over 10 days at 100 km, 317's check, 20 Dec).
++# Monitor and online transports are off (not on a split grid yet): rivers at the seam checked in the combined output.
++#
++# On this branch (fjp/distributed-gpus) with a 2-GPU session: bash session.sh run two config_sep2005_15km_nz50_ice_ref_2gpus.toml
++# then (CPU): analysis/combine_rank_output.jl config_sep2005_15km_nz50_ice_ref_2gpus.toml (rank files)
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_nz50_ice_ref_2gpus"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++
++[parallel]
++partition = [2, 1]   # [Px, Py]: two GPUs, split in x (launch on 2 ranks)
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++vertical_mixing_closure = "NEMO"       # NEMO's TKE scheme, GLORYS12's (as the reference hindcast; the control used CATKE)
++nemo_parameters         = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults (nemo_tke_presets.jl)
++air_sea_fluxes          = "core"       # CORE bulk formulae over open water (as the reference hindcast and GLORYS12)
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 0       # off: not on a split grid yet. monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = false  # off: not on a split grid yet. true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/config_sep2005_15km_nz50_ice_ref_z0.toml b/config_sep2005_15km_nz50_ice_ref_z0.toml
+new file mode 100644
+index 0000000..72c48f9
+--- /dev/null
++++ b/config_sep2005_15km_nz50_ice_ref_z0.toml
+@@ -0,0 +1,81 @@
++# Patch 322, multi-GPU roadmap Day 3: config_sep2005_15km_nz50_ice_ref.toml (fjp/sea-ice-physics, run on one GPU on
++# 17 Dec, analysed since) on the multi-GPU branch, reference physics, Sep–Oct 2005, 15 km.
++# THIS RUN: _ice_ref with z₀ = 3 cm (C_w 7.63e-3 on the 7.77 m top cell), ONE GPU on this branch: the nz50 partner of
++# config_sep2005_15km_nz100_ice_ref_z0_2gpus.toml (grid independence), and the z₀ twin on the JRA55 base. Prediction:
++# basin ice speed −9 to −10 % vs _ice_ref (AMBA vs buoys 1.24 → ~1.12).
++#
++# On this branch (fjp/distributed-gpus) with a 1-GPU session: bash session.sh run one config_sep2005_15km_nz50_ice_ref_z0.toml
++# then (CPU): analysis/combine_rank_output.jl config_sep2005_15km_nz50_ice_ref_z0.toml (not needed: one rank)
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_nz50_ice_ref_z0"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++
++[parallel]
++partition = [1, 1]   # [Px, Py]: one GPU
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++
++[ocean]
++vertical_mixing_closure = "NEMO"       # NEMO's TKE scheme, GLORYS12's (as the reference hindcast; the control used CATKE)
++nemo_parameters         = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults (nemo_tke_presets.jl)
++air_sea_fluxes          = "core"       # CORE bulk formulae over open water (as the reference hindcast and GLORYS12)
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++ice_ocean_roughness = 0.03        # under-ice z₀ (m): C_w from the log law over the top cell (ice_ocean_drag.jl; Roy et al. 2015, Icepack)
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 1       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = true   # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/ice_ocean_drag.jl b/ice_ocean_drag.jl
+new file mode 100644
+index 0000000..148de65
+--- /dev/null
++++ b/ice_ocean_drag.jl
+@@ -0,0 +1,36 @@
++# The ice–ocean drag coefficient of a run, from its config (patch 321): used by panarctic.jl and by the analyses that
++# recompute the ice–ocean stress (drift split, energetics, Ekman check), so that all use the run's value.
++#
++#   [sea_ice] ice_ocean_drag_coefficient = C   a constant C_w against the top cell (default 5.5e-3, NumericalEarth's)
++#   [sea_ice] ice_ocean_roughness = z₀         C_w from the under-ice roughness z₀ (m) and the top cell's thickness H,
++#                                              by the log law averaged over the cell (the model's velocity is the cell's
++#                                              mean): C_w = [κ (H − z₀) / (H ln(H/z₀) − H + z₀)]², κ = 0.4.
++# The second is Roy et al. (2015, JGR Oceans 120, eq. 6, their k² factor) and CICE/Icepack's `calc_dragio` (with
++# `iceruf_ocn`, default 0.03 m, and `thickness_ocn_layer1`): Icepack computes the point value at H/2 and multiplies by
++# λ², which is the same number. z₀: McPhee's under-ice roughness, 3 cm in Roy et al. and Icepack's default. Not both.
++
++@isdefined(vertical_discretization) || include(joinpath(@__DIR__, "vertical_grid.jl"))
++
++log_layer_drag(H, z₀; κ = 0.4) = (κ * (H - z₀) / (H * log(H / z₀) - H + z₀))^2
++
++function ice_ocean_drag(config)
++    sea_ice = get(config, "sea_ice", Dict{String, Any}())
++    if haskey(sea_ice, "ice_ocean_roughness")
++        haskey(sea_ice, "ice_ocean_drag_coefficient") &&
++            error("[sea_ice]: give ice_ocean_roughness or ice_ocean_drag_coefficient, not both")
++        z₀ = Float64(sea_ice["ice_ocean_roughness"])
++        H = top_cell_thickness(config["grid"])
++        0 < z₀ < H / 10 || error("[sea_ice] ice_ocean_roughness = $z₀ m: expected 0 < z₀ < H/10 (top cell $H m)")
++        return log_layer_drag(H, z₀)
++    end
++    return Float64(get(sea_ice, "ice_ocean_drag_coefficient", 5.5e-3))
++end
++
++# A line for the log
++function ice_ocean_drag_description(config)
++    sea_ice = get(config, "sea_ice", Dict{String, Any}())
++    C = ice_ocean_drag(config)
++    haskey(sea_ice, "ice_ocean_roughness") || return "$C against the top cell"
++    return string(round(C; sigdigits = 3), " from z₀ = ", sea_ice["ice_ocean_roughness"], " m over the ",
++                  round(top_cell_thickness(config["grid"]); sigdigits = 3), " m top cell (log law, cell mean)")
++end
+diff --git a/panarctic.jl b/panarctic.jl
+index f9dee14..e0449b0 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -137,7 +137,8 @@ get(get(config, "test", Dict{String, Any}()), "ocean_only", false) && include("o
+ # [sea_ice] settings, each with NumericalEarth's or ClimaSeaIce's value as the default (GLORYS12's LIM2, ORCA-LIM, in
+ # brackets where it differs; GLORYS12's own values are not published, these are LIM2's reference values):
+ #   ice_salinity = 4                    salinity of sea ice, g/kg (6)
+-#   ice_ocean_drag_coefficient = 5.5e-3 ice–ocean drag (5e-3)
++#   ice_ocean_drag_coefficient = 5.5e-3 ice–ocean drag (5e-3), against the top cell
++#   ice_ocean_roughness = z₀            instead: C_w from the under-ice roughness z₀ (m) and the top cell (ice_ocean_drag.jl)
+ #   ice_compressive_strength = 27500    P*, N/m² (20 000)
+ #   minimum_plastic_stress = 2e-9       the EVP's minimum deformation rate Δ, s⁻¹ (LIM2's creep limit 1e-8)
+ #   evp_substeps = 150                  EVP substeps per time step
+@@ -146,7 +147,8 @@ get(get(config, "test", Dict{String, Any}()), "ocean_only", false) && include("o
+ #   albedo = "constant"                 0.7, or "ccsm3": NumericalEarth's SeaIceAlbedo (Briegleb et al. 2004), lower for
+ #                                       melting ice and snow and for thin ice, closer to LIM2's state-dependent albedo
+ ice_salinity               = get(sea_ice_settings, "ice_salinity", 4)
+-ice_ocean_drag_coefficient = get(sea_ice_settings, "ice_ocean_drag_coefficient", 5.5e-3)
++include("ice_ocean_drag.jl")   # ice_ocean_drag_coefficient or ice_ocean_roughness (log law over the top cell, patch 321)
++ice_ocean_drag_coefficient = ice_ocean_drag(config)
+ ice_compressive_strength   = get(sea_ice_settings, "ice_compressive_strength", 27500)
+ minimum_plastic_stress     = get(sea_ice_settings, "minimum_plastic_stress", 2e-9)
+ evp_substeps               = get(sea_ice_settings, "evp_substeps", 150)
+@@ -164,7 +166,7 @@ snow_kw = isnothing(snow_conductivity) ? (;) :
+     (; snow_thermodynamics = snow_slab_thermodynamics(child.grid; conductivity = Float64(snow_conductivity),
+              top_heat_boundary_condition = PrescribedTemperature(Field{Center, Center, Nothing}(child.grid).data)))
+ 
+-@info "Sea ice: salinity $ice_salinity, ice–ocean drag $ice_ocean_drag_coefficient, P* $ice_compressive_strength N/m², " *
++@info "Sea ice: salinity $ice_salinity, ice–ocean drag $(ice_ocean_drag_description(config)), P* $ice_compressive_strength N/m², " *
+       "minimum Δ $minimum_plastic_stress s⁻¹, EVP substeps $evp_substeps, conductivity $ice_conductivity W/m/K (ice), " *
+       "$(something(snow_conductivity, 0.31)) W/m/K (snow), albedo $albedo"
+ 
+diff --git a/setup.jl b/setup.jl
+index 5df63f3..15abfb6 100644
+--- a/setup.jl
++++ b/setup.jl
+@@ -39,7 +39,8 @@ rank = arch isa Distributed ? arch.local_rank : 0
+ Nz      = config["grid"]["Nz"]
+ depth   = config["grid"]["depth"] * meters
+ spacing = config["grid"]["spacing_km"] * kilometers
+-z       = ExponentialDiscretization(Nz, -depth, 0; scale = depth/4, mutable = true)
++include("vertical_grid.jl")   # [grid] vertical: "exponential" (default) or "glorys" (GLORYS12's 50 levels)
++z       = vertical_discretization(config["grid"])
+ 
+ (x₁, x₂), (y₁, y₂) = domain_x, domain_y
+ grid_kw = (; size = (round(Int, (x₂ - x₁) / spacing), round(Int, (y₂ - y₁) / spacing), Nz),
+diff --git a/vertical_grid.jl b/vertical_grid.jl
+new file mode 100644
+index 0000000..f5d82cf
+--- /dev/null
++++ b/vertical_grid.jl
+@@ -0,0 +1,52 @@
++# The model's vertical levels, from [grid] of a config (patch 321). Used by setup.jl (the run's grid) and by
++# ice_ocean_drag.jl (the top cell's thickness, for analyses that do not build the grid).
++#
++#   [grid] vertical = "exponential"   (default) Nz levels from `depth` to the surface, thinner toward the surface
++#                                     (ExponentialDiscretization, scale depth/4): nz50 → a 7.77 m top cell
++#   [grid] vertical = "glorys"        GLORYS12's 50 levels (NEMO's ORCA standard depths, as in the product's files): the
++#                                     levels' centres at GLORYS's depths, each interface the mirror of the one above about
++#                                     the level between them (as glorys_level_interfaces, validation/glorys.jl, and
++#                                     NumericalEarth's native GLORYS grid): a 0.99 m top cell, 5957 m at the bottom.
++#                                     Needs Nz = 50; `depth` is not used. Same levels as GLORYS, so profiles and the
++#                                     top-level currents compare level by level, and the top cell is as Roy et al.'s (1 m)
++# Both are mutable (z-star), as before.
++
++using Oceananigans
++
++# GLORYS12's level depths (m), as in its files' `depth` variable (GLOBAL_MULTIYEAR_PHY_001_030)
++glorys12_level_depths() = [0.494025, 1.541375, 2.645669, 3.819495, 5.078224, 6.440614, 7.92956, 9.572997, 11.405,
++                           13.46714, 15.81007, 18.49556, 21.59882, 25.21141, 29.44473, 34.43415, 40.34405, 47.37369,
++                           55.76429, 65.80727, 77.85385, 92.32607, 109.7293, 130.666, 155.8507, 186.1256, 222.4752,
++                           266.0403, 318.1274, 380.213, 453.9377, 541.0889, 643.5668, 763.3331, 902.3393, 1062.44,
++                           1245.291, 1452.251, 1684.284, 1941.893, 2225.078, 2533.336, 2865.703, 3220.82, 3597.032,
++                           3992.484, 4405.224, 4833.291, 5274.784, 5727.917]
++
++# Interfaces below the surface (m, positive, from 0 down), each the mirror of the one above about the level between them
++function mirrored_interfaces(depths)
++    faces = accumulate((f, d) -> 2d - f, Float64.(depths); init = 0.0)
++    issorted(vcat(0.0, faces); lt = ≤) || error("levels $depths give no increasing interfaces")
++    return vcat(0.0, faces)
++end
++
++function vertical_discretization(grid_config)
++    Nz = grid_config["Nz"]
++    kind = get(grid_config, "vertical", "exponential")
++    if kind == "exponential"
++        depth = grid_config["depth"]
++        return ExponentialDiscretization(Nz, -depth, 0; scale = depth / 4, mutable = true)
++    elseif kind == "glorys"
++        Nz == length(glorys12_level_depths()) ||
++            error("[grid] vertical = \"glorys\" needs Nz = $(length(glorys12_level_depths())), not $Nz")
++        return MutableVerticalDiscretization(reverse(-mirrored_interfaces(glorys12_level_depths())))
++    else
++        error("[grid] vertical must be \"exponential\" or \"glorys\", not \"$kind\"")
++    end
++end
++
++# The top cell's thickness at rest (m)
++function top_cell_thickness(grid_config)
++    Nz = grid_config["Nz"]
++    column = RectilinearGrid(CPU(); size = (1, 1, Nz), x = (0, 1), y = (0, 1), z = vertical_discretization(grid_config),
++                             topology = (Periodic, Periodic, Bounded))
++    return Float64(Oceananigans.Operators.Δzᶜᶜᶜ(1, 1, Nz, column))
++end
+-- 
+2.43.0
+
