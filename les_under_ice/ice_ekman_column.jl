@@ -37,6 +37,10 @@
 #     @eval module IceEkmanNemo1; include("/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-tools/les_under_ice/ice_ekman_column.jl"); end
 #   → output/ice_ekman_nemo.md (36 columns, a few minutes each at most)
 #
+# Mode "les" (21 Dec): the columns of les_slab_ice.jl's cases (48 columns), with the LES rows when the LES has run.
+#     empty!(Base.ARGS); push!(Base.ARGS, "les")
+#     @eval module IceEkmanLes1; include(".../les_under_ice/ice_ekman_column.jl"); end   → output/ice_ekman_les.md
+#
 # Run in a REPL from the PanArcticShenanigans clone's environment, as the other les_under_ice scripts:
 #
 #     empty!(ARGS); push!(ARGS, "check")        # the 4 constant-K checks only; empty!(ARGS) for all cases;
@@ -48,10 +52,11 @@ using Oceananigans.Units
 using LinearAlgebra
 using Printf
 using Statistics
+using JLD2
 
 # Mode "nemo": NEMO's TKE closure and its presets, loaded at the top level (world age) from the active project
 ekman_mode = isempty(ARGS) ? "all" : ARGS[1]
-if ekman_mode == "nemo"
+if ekman_mode in ("nemo", "les")
     ekman_presets = joinpath(dirname(Base.active_project()), "nemo_tke_presets.jl")
     isfile(ekman_presets) || error("$ekman_presets not found: start Julia in a PanArcticShenanigans clone (julia --project=.)")
     include(ekman_presets)
@@ -216,6 +221,7 @@ Base.@kwdef struct EkmanCase
     N² :: Float64 = 0.0                 # below the mixed layer
     mixed_layer :: Float64 = 0.0        # depth of an initial mixed layer (0 = uniform N²)
     relative_wind :: Bool = false
+    Jb :: Float64 = 0.0                 # surface buoyancy flux, positive upward (a loss: brine)
     Δt :: Float64 = 10minutes
     days :: Float64 = 8
 end
@@ -242,7 +248,7 @@ function run_ekman_case(c::EkmanCase)
     u_bcs = FieldBoundaryConditions(top = FluxBoundaryCondition(ice_u_flux, discrete_form = true, parameters = ice))
     v_bcs = FieldBoundaryConditions(top = FluxBoundaryCondition(ice_v_flux, discrete_form = true, parameters = ice))
 
-    b_bcs = FieldBoundaryConditions(bottom = GradientBoundaryCondition(c.N²))
+    b_bcs = FieldBoundaryConditions(top = FluxBoundaryCondition(c.Jb), bottom = GradientBoundaryCondition(c.N²))
     # As column_model.jl: grid positional; CATKE / k-ε add their own tracers (e, ϵ), so only :b here
     model = HydrostaticFreeSurfaceModel(grid; coriolis = FPlane(f = c.f), buoyancy = BuoyancyTracer(), tracers = :b,
                                         closure = closure_from(c.closure; K = c.K, h = c.h),
@@ -389,18 +395,57 @@ for cl in (:catke, :keps, :nemo_glorys12, :nemo_glorys12_ice, :nemo_reference, :
     end
 end
 
-mode = ekman_mode          # "check", "wind", "nemo", or all (checks + grid/stratification set)
+# Mode "les" (21 Dec): the columns of les_slab_ice.jl's two cases (20 m mixed layer over N² 1e-4, 128 m deep, z₀ 3 cm
+# averaged over the top cell; with and without brine Jb 9.7e-8), every scheme on 1 m, nz50, nz100 and glorys50; the
+# LES rows are added from output/<case>_les_ice.jld2 and _les.jld2 when they exist (rerun this mode after the LES).
+ekman_les_names = ("slab_ice_ml20" => 0.0, "slab_ice_ml20_brine" => 9.7e-8)
+ekman_les = EkmanCase[]
+for (les_name, Jb) in ekman_les_names,
+    cl in (:catke, :keps, :nemo_glorys12, :nemo_glorys12_ice, :nemo_reference, :nemo_reference_ice),
+    (g, Δz) in ((:uniform, 1.0), (:nz50, 4.0), (:nz100, 4.0), (:glorys50, 4.0))
+    push!(ekman_les, EkmanCase(name = "$les_name, $cl, $(g == :uniform ? "1 m" : g)", closure = cl, grid = g, Δz = Δz,
+                               H = 128.0, drag = :roy, z₀ = 0.03, N² = 1e-4, mixed_layer = 20.0, Jb = Jb))
+end
+
+# The LES's row for a case: ice % of wind and turning, and the current at the depths, over the last two inertial
+# periods (as the columns); nothing if the LES has not been run
+function ekman_les_row(les_name; f = 1.4e-4, U₁₀ = 10.0)
+    ice_file = joinpath(@__DIR__, "output", les_name * "_les_ice.jld2")
+    avg_file = joinpath(@__DIR__, "output", les_name * "_les.jld2")
+    (isfile(ice_file) && isfile(avg_file)) || return nothing
+    t, uᵢ, vᵢ = jldopen(file -> (file["t"], file["uᵢ"], file["vᵢ"]), ice_file)
+    window = t .≥ t[end] - 2 * 2π / f
+    Uᵢ = mean(complex.(uᵢ[window], vᵢ[window]))
+    U, V = FieldTimeSeries(avg_file, "u"), FieldTimeSeries(avg_file, "v")
+    saves = findall(τ -> τ ≥ U.times[end] - 2 * 2π / f, U.times)
+    profile = mean(complex.(vec(Array(interior(U[n], 1, 1, :))), vec(Array(interior(V[n], 1, 1, :)))) for n in saves)
+    zf = collect(znodes(U.grid, Face()))
+    at(d) = abs(profile[findfirst(k -> zf[k] <= -d < zf[k+1], 1:length(zf)-1)])
+    return @sprintf("| **LES %s** (1 m, %.1f days) | 1.0 | %.2e | %.2f | %.0f° | %.3f | | | | | %.3f / %.3f / %.3f / %.3f |",
+                    les_name, t[end] / 86400, jldopen(file -> file["Cw"], ice_file), 100abs(Uᵢ) / U₁₀, -rad2deg(angle(Uᵢ)),
+                    at(0.5), at(0.5), at(2.0), at(8.0), at(20.0))
+end
+
+mode = ekman_mode          # "check", "wind", "nemo", "les", or all (checks + grid/stratification set)
 empty!(ARGS)
 ekman_cases = mode == "check" ? ekman_checks : mode == "wind" ? ekman_wind : mode == "nemo" ? ekman_nemo :
-              vcat(ekman_checks, ekman_science)
+              mode == "les" ? ekman_les : vcat(ekman_checks, ekman_science)
 
 output_file = joinpath(mkpath(joinpath(@__DIR__, "output")),
-                       mode == "wind" ? "ice_ekman_wind.md" : mode == "nemo" ? "ice_ekman_nemo.md" : "ice_ekman_columns.md")
+                       mode == "wind" ? "ice_ekman_wind.md" : mode == "nemo" ? "ice_ekman_nemo.md" :
+                       mode == "les" ? "ice_ekman_les.md" : "ice_ekman_columns.md")
 open(output_file, "w") do io
     println(io, "# Wind → slab ice → ocean column ($(length(ekman_cases)) cases)\n")
     println(io, "U₁₀ = 10 m/s along x unless named, h = 1.5 m, f = 1.4e-4, Δt = 10 min, averages over the last 2 inertial periods.\n")
     println(io, "| case | top cell (m) | Cw | ice % wind | ice turning | top-cell current (m/s) | slip (m/s) | u★ | transport err | steady (const K): ice %, turning | current at 0.5 / 2 / 8 / 20 m (m/s) |")
     println(io, "|---|---|---|---|---|---|---|---|---|---|---|")
+    if mode == "les"
+        for (les_name, _) in ekman_les_names
+            row = ekman_les_row(les_name)
+            row === nothing ? println(io, "| LES $les_name: not run yet | | | | | | | | | | |") : println(io, row)
+        end
+        flush(io)
+    end
     for c in ekman_cases
         @info "Running $(c.name)"
         r = run_ekman_case(c)
