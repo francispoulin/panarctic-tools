@@ -32,6 +32,7 @@
 
 using Oceananigans, Oceananigans.Units
 using CUDA, JLD2, Printf, Random, Statistics
+using Oceananigans.Architectures: on_architecture
 
 include(joinpath(@__DIR__, "cases.jl"))      # output_folder()
 
