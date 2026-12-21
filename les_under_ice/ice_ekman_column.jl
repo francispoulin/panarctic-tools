@@ -22,6 +22,21 @@
 # NEMO's TKE closure: add :nemo to `closures` after loading Oceananigans' fjp/nemo-tke branch
 # (NEMOTKEVerticalDiffusivity). The adapted CATKE (rotation cap) is not wired in yet.
 #
+# Mode "nemo" (21 Dec 2026): is our near-surface momentum under ice set by NEMO TKE's surface settings? 3-D: with
+# z₀ = 3 cm the ice matches GLORYS and IABP on the 50-level grid (7.8 m top cell) but is 10 % faster on GLORYS's levels
+# (0.99 m top cell), where the top metre moves ~2× GLORYS's (claude/under-ice-momentum-2026-12-21.md). Columns:
+# {CATKE, k-ε, NEMO glorys12, NEMO glorys12 + under-ice ℓ₀, NEMO reference, NEMO reference + under-ice ℓ₀} ×
+# {nz50, nz100, glorys50} × {drag :roy (z₀ 3 cm, layer mean over the top cell, as production), Cw 5.5e-3}, neutral,
+# U₁₀ = 10 m/s, Cₐ 1.63e-3 (36 columns). "Under-ice ℓ₀": NEMO 4.2's nn_mxlice = 2, ℓ₀ = 2 h̄ᵢ (the column is fully
+# ice-covered, so the open-water term drops): the surface mixing-length floor set to 2h = 3 m. Also written: the
+# current (m/s) at 0.5, 2, 8 and 20 m (the cell holding that depth), averaged over the last two inertial periods.
+# Prediction: CATKE and k-ε flat over the grids (±6 %, as 15 Dec); NEMO glorys12 faster on glorys50 than on nz50 by
+# ~10 % (as in 3-D) with the 0.5 m current ~2× the 8 m one; with the under-ice ℓ₀ the NEMO columns flat like CATKE.
+# Needs nemo_tke_presets.jl: start Julia in a PanArcticShenanigans (or panarctic-seaice) clone, which has it.
+#     empty!(Base.ARGS); push!(Base.ARGS, "nemo")
+#     @eval module IceEkmanNemo1; include("/mnt/autofs/bow.math/scratch/fpoulin/software/panarctic-tools/les_under_ice/ice_ekman_column.jl"); end
+#   → output/ice_ekman_nemo.md (36 columns, a few minutes each at most)
+#
 # Run in a REPL from the PanArcticShenanigans clone's environment, as the other les_under_ice scripts:
 #
 #     empty!(ARGS); push!(ARGS, "check")        # the 4 constant-K checks only; empty!(ARGS) for all cases;
@@ -33,6 +48,14 @@ using Oceananigans.Units
 using LinearAlgebra
 using Printf
 using Statistics
+
+# Mode "nemo": NEMO's TKE closure and its presets, loaded at the top level (world age) from the active project
+ekman_mode = isempty(ARGS) ? "all" : ARGS[1]
+if ekman_mode == "nemo"
+    ekman_presets = joinpath(dirname(Base.active_project()), "nemo_tke_presets.jl")
+    isfile(ekman_presets) || error("$ekman_presets not found: start Julia in a PanArcticShenanigans clone (julia --project=.)")
+    include(ekman_presets)
+end
 
 const ρₐ = 1.3
 const ρw = 1025.0
@@ -119,7 +142,20 @@ function model_faces(Nz, H)
     return vcat(-H, faces)
 end
 
-column_grid_faces(c) = c.grid == :uniform ? uniform_faces(c.Δz, c.H) :
+# GLORYS12's 50 levels (T-point depths, as cases.jl's glorys_centres), faces halfway between them: top cell 0.99 m
+ekman_glorys_centres() = [0.494, 1.541, 2.646, 3.819, 5.078, 6.441, 7.930, 9.573, 11.405, 13.467, 15.810, 18.496,
+                          21.599, 25.211, 29.445, 34.434, 40.344, 47.374, 55.764, 65.807, 77.854, 92.326, 109.729,
+                          130.666, 155.851, 186.126, 222.475, 266.040, 318.127]
+function glorys_faces(H)
+    zc = ekman_glorys_centres()
+    faces = sort(-vcat(0.0, (zc[1:end-1] .+ zc[2:end]) ./ 2))
+    faces = faces[faces .> -H + 1e-6]
+    length(faces) > 1 && faces[1] + H < 0.5 * (faces[2] - faces[1]) && (faces = faces[2:end])
+    return vcat(-H, faces)
+end
+
+column_grid_faces(c) = c.grid == :glorys50 ? glorys_faces(c.H) :
+                       c.grid == :uniform ? uniform_faces(c.Δz, c.H) :
                        c.grid == :stretched ? stretched_faces(c.H) :
                        c.grid == :nz50 ? model_faces(50, c.H) :
                        c.grid == :nz100 ? model_faces(100, c.H) : error("unknown grid $(c.grid)")
@@ -128,7 +164,23 @@ column_grid_faces(c) = c.grid == :uniform ? uniform_faces(c.Δz, c.H) :
 ##### Closures (edit to match les_under_ice)
 #####
 
-function closure_from(name; K = 0.01)
+# NEMO's TKE closure from a preset of nemo_tke_presets.jl, with the surface mixing-length floor ℓ₀ᵐⁱⁿ optionally replaced
+# (NEMO 4.2's under-ice length, nn_mxlice = 2: 2 h̄ᵢ under full ice cover)
+function ekman_nemo_closure(preset_name; ℓ₀ᵐⁱⁿ = nothing)
+    TKE = Oceananigans.TurbulenceClosures.TKEBasedVerticalDiffusivities
+    preset = nemo_tke_preset(preset_name)          # from nemo_tke_presets.jl, included above in this module
+    mixing_length = isnothing(ℓ₀ᵐⁱⁿ) ? preset.mixing_length : merge(preset.mixing_length, (; ℓ₀ᵐⁱⁿ = Float64(ℓ₀ᵐⁱⁿ)))
+    stability_function = TKE.CriticalRichardsonStabilityFunction(; preset.stability_function...)
+    mixing_length = TKE.GradientLimitedMixingLength(; mixing_length..., stability_function)
+    turbulent_kinetic_energy_equation = TKE.FixedSurfaceTKEEquation(; preset.tke_equation...)
+    return TKE.CATKEVerticalDiffusivity(; mixing_length, turbulent_kinetic_energy_equation, minimum_tke = preset.minimum_tke)
+end
+
+function closure_from(name; K = 0.01, h = 1.5)
+    name == :nemo_glorys12      && return ekman_nemo_closure("glorys12")
+    name == :nemo_glorys12_ice  && return ekman_nemo_closure("glorys12"; ℓ₀ᵐⁱⁿ = 2h)
+    name == :nemo_reference     && return ekman_nemo_closure("reference")
+    name == :nemo_reference_ice && return ekman_nemo_closure("reference"; ℓ₀ᵐⁱⁿ = 2h)
     # vertically implicit: K Δt/Δz² = 6 at Δz = 1 m, Δt = 10 min (explicit blew up, 15 Dec)
     name == :constant && return VerticalScalarDiffusivity(VerticallyImplicitTimeDiscretization(), ν = K, κ = K)
     name == :catke    && return CATKEVerticalDiffusivity()
@@ -168,13 +220,21 @@ Base.@kwdef struct EkmanCase
     days :: Float64 = 8
 end
 
+# Cw: fixed; :loglaw, the point log law at half the top cell; :roy, the log law averaged over the top cell (Roy et al.
+# 2015 eq. 6 = CICE/Icepack calc_dragio = the 3-D model's [sea_ice] ice_ocean_roughness, patch 321)
+function ekman_drag_coefficient(c, H)
+    c.drag == :loglaw && return (κᵥ / log(H / 2 / c.z₀))^2
+    c.drag == :roy    && return (κᵥ * (H - c.z₀) / (H * log(H / c.z₀) - H + c.z₀))^2
+    return c.Cw
+end
+
 function run_ekman_case(c::EkmanCase)
     faces = column_grid_faces(c)
     grid = RectilinearGrid(CPU(); size = length(faces) - 1, z = faces, topology = (Flat, Flat, Bounded))
     Δz_top = faces[end] - faces[end-1]
     z₁ = Δz_top / 2
 
-    Cw = c.drag == :loglaw ? (κᵥ / log(z₁ / c.z₀))^2 : c.Cw
+    Cw = ekman_drag_coefficient(c, Δz_top)
     c.drag == :loglaw && z₁ < 10c.z₀ && @warn "$(c.name): first point only $(z₁/c.z₀) z₀ from the ice"
 
     ice = SlabIce(0.0, 0.0, ρᵢ * c.h, c.U₁₀, 0.0, c.Ca, Cw, c.relative_wind)
@@ -185,7 +245,7 @@ function run_ekman_case(c::EkmanCase)
     b_bcs = FieldBoundaryConditions(bottom = GradientBoundaryCondition(c.N²))
     # As column_model.jl: grid positional; CATKE / k-ε add their own tracers (e, ϵ), so only :b here
     model = HydrostaticFreeSurfaceModel(grid; coriolis = FPlane(f = c.f), buoyancy = BuoyancyTracer(), tracers = :b,
-                                        closure = closure_from(c.closure; K = c.K),
+                                        closure = closure_from(c.closure; K = c.K, h = c.h),
                                         boundary_conditions = (u = u_bcs, v = v_bcs, b = b_bcs))
 
     bᵢ(z) = c.N² * min(z + c.mixed_layer, 0)
@@ -204,7 +264,7 @@ function run_ekman_case(c::EkmanCase)
 
     # record the last two inertial periods
     T_inertial = 2π / c.f
-    rec = (t = Float64[], Uᵢ = ComplexF64[], U₁ = ComplexF64[], M = ComplexF64[])
+    rec = (t = Float64[], Uᵢ = ComplexF64[], U₁ = ComplexF64[], M = ComplexF64[], U = zeros(ComplexF64, grid.Nz))
     Δzᶜ = [faces[k+1] - faces[k] for k in 1:grid.Nz]
     function record(sim)
         sim.model.clock.time < c.days * day - 2T_inertial && return nothing
@@ -215,6 +275,7 @@ function run_ekman_case(c::EkmanCase)
         push!(rec.Uᵢ, complex(ice.u, ice.v))
         push!(rec.U₁, U[end])
         push!(rec.M, ice.m * complex(ice.u, ice.v) / ρw + sum(U .* Δzᶜ))
+        rec.U .+= U
         return nothing
     end
     add_callback!(simulation, record, IterationInterval(1))
@@ -226,7 +287,11 @@ function run_ekman_case(c::EkmanCase)
     M_ekman = -im * complex(τax, τay) / (ρw * c.f)        # −i τₐ / (ρw f), per unit ρw
     slip = Uᵢ - U₁
     τᵢ = ρw * Cw * abs(slip)^2
-    return (; c, Cw, z₁, Uᵢ, U₁, slip, u★ = sqrt(τᵢ / ρw), transport_error = abs(M - M_ekman) / abs(M_ekman))
+    Ū = rec.U ./ length(rec.t)
+    # the current in the cell holding each depth (faces ascending, the top cell last)
+    at_depth(d) = Ū[findfirst(k -> faces[k] <= -d < faces[k+1], 1:grid.Nz)]
+    currents = map(at_depth, (0.5, 2.0, 8.0, 20.0))
+    return (; c, Cw, z₁, Uᵢ, U₁, slip, u★ = sqrt(τᵢ / ρw), transport_error = abs(M - M_ekman) / abs(M_ekman), currents)
 end
 
 #####
@@ -246,8 +311,7 @@ function steady_constant_K(c::EkmanCase)
     end
     e = zeros(ComplexF64, N); e[N] = 1
     G = A \ e                                            # response to a unit kinematic stress at the top
-    z₁ = (faces[end] - faces[end-1]) / 2
-    Cw = c.drag == :loglaw ? (κᵥ / log(z₁ / c.z₀))^2 : c.Cw
+    Cw = ekman_drag_coefficient(c, faces[end] - faces[end-1])
     m = ρᵢ * c.h
     τa = ρₐ * c.Ca * c.U₁₀^2                            # absolute wind along x
     function residual(x)
@@ -316,23 +380,34 @@ for U in (5.0, 10.0, 15.0, 20.0), cl in ekman_closures, g in (:nz50, :nz100)
     end
 end
 
-mode = isempty(ARGS) ? "all" : ARGS[1]          # "check", "wind", or all (checks + grid/stratification set)
-empty!(ARGS)
-ekman_cases = mode == "check" ? ekman_checks : mode == "wind" ? ekman_wind : vcat(ekman_checks, ekman_science)
+# Mode "nemo" (21 Dec): closures × production / GLORYS grids × drag, neutral, U₁₀ = 10 m/s, full stress
+ekman_nemo = EkmanCase[]
+for cl in (:catke, :keps, :nemo_glorys12, :nemo_glorys12_ice, :nemo_reference, :nemo_reference_ice),
+    g in (:nz50, :nz100, :glorys50)
+    for (drag, dname) in ((:roy, "z₀ 3 cm (layer mean)"), (:fixed, "Cw 5.5e-3"))
+        push!(ekman_nemo, EkmanCase(name = "$cl, $g, $dname", closure = cl, grid = g, drag = drag, z₀ = 0.03, Cw = 5.5e-3))
+    end
+end
 
-output_file = joinpath(mkpath(joinpath(@__DIR__, "output")), mode == "wind" ? "ice_ekman_wind.md" : "ice_ekman_columns.md")
+mode = ekman_mode          # "check", "wind", "nemo", or all (checks + grid/stratification set)
+empty!(ARGS)
+ekman_cases = mode == "check" ? ekman_checks : mode == "wind" ? ekman_wind : mode == "nemo" ? ekman_nemo :
+              vcat(ekman_checks, ekman_science)
+
+output_file = joinpath(mkpath(joinpath(@__DIR__, "output")),
+                       mode == "wind" ? "ice_ekman_wind.md" : mode == "nemo" ? "ice_ekman_nemo.md" : "ice_ekman_columns.md")
 open(output_file, "w") do io
     println(io, "# Wind → slab ice → ocean column ($(length(ekman_cases)) cases)\n")
     println(io, "U₁₀ = 10 m/s along x unless named, h = 1.5 m, f = 1.4e-4, Δt = 10 min, averages over the last 2 inertial periods.\n")
-    println(io, "| case | top cell (m) | Cw | ice % wind | ice turning | top-cell current (m/s) | slip (m/s) | u★ | transport err | steady (const K): ice %, turning |")
-    println(io, "|---|---|---|---|---|---|---|---|---|---|")
+    println(io, "| case | top cell (m) | Cw | ice % wind | ice turning | top-cell current (m/s) | slip (m/s) | u★ | transport err | steady (const K): ice %, turning | current at 0.5 / 2 / 8 / 20 m (m/s) |")
+    println(io, "|---|---|---|---|---|---|---|---|---|---|---|")
     for c in ekman_cases
         @info "Running $(c.name)"
         r = run_ekman_case(c)
         steady = c.closure == :constant ? (s = steady_constant_K(c); @sprintf("%.2f, %.0f°", pct(s.Uᵢ, c), turning(s.Uᵢ))) : ""
-        line = @sprintf("| %s | %.1f | %.2e | %.2f | %.0f° | %.3f | %.3f | %.4f | %.1e | %s |",
+        line = @sprintf("| %s | %.1f | %.2e | %.2f | %.0f° | %.3f | %.3f | %.4f | %.1e | %s | %.3f / %.3f / %.3f / %.3f |",
                         c.name, 2r.z₁, r.Cw, pct(r.Uᵢ, c), turning(r.Uᵢ), abs(r.U₁), abs(r.slip), r.u★,
-                        r.transport_error, steady)
+                        r.transport_error, steady, abs.(r.currents)...)
         println(io, line); flush(io)
         println(line)
     end
