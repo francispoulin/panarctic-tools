@@ -1,0 +1,242 @@
+From 39b207b6c50f4e725c26258a200fca811e35c164 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 10:23:39 -0500
+Subject: [PATCH] 347: snow on the ice in the growth fields (hs, T_surface,
+ T_ice_top) and the snow tables of sea_ice_growth_split.jl
+
+[output] sea_ice_growth_fields also saves the snow thickness and the exposed surface and snow-ice interface
+temperatures (when the ice has snow). The growth split adds, by thickness class: mean snow depth, the snow's share of
+the column's thermal resistance, and an upper bound of the extra growth without the snow's insulation. New run config:
+config_sep2005_15km_glorysz_z05_era5winds_lim2_snow.toml (the candidate, one GPU, outputs only).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/sea_ice_growth_split.jl              | 65 +++++++++++++-
+ ..._15km_glorysz_z05_era5winds_lim2_snow.toml | 87 +++++++++++++++++++
+ panarctic.jl                                  | 12 +++
+ 3 files changed, 163 insertions(+), 1 deletion(-)
+ create mode 100644 config_sep2005_15km_glorysz_z05_era5winds_lim2_snow.toml
+
+diff --git a/analysis/sea_ice_growth_split.jl b/analysis/sea_ice_growth_split.jl
+index ae305f3..1b21ed6 100644
+--- a/analysis/sea_ice_growth_split.jl
++++ b/analysis/sea_ice_growth_split.jl
+@@ -26,6 +26,11 @@
+ # per ice area; and the growth of each class by region. Says whether a growth deficit is new ice (open water, thin
+ # ice: what a single-category slab grows slower than an ice-thickness distribution) or conduction through the pack.
+ #
++# Snow (patch 347), when the run also saved hs, T_surface and T_ice_top (configs from 347 on): by class, the mean snow
++# depth on the ice, the snow's share of the column's thermal resistance, and an upper bound of the extra growth if the
++# ice conducted without its snow (surface temperature held), by class and region. Says whether snow on new and thin
++# ice (one slab per cell: new ice shares the cell's snow; an ITD starts it snow-free) can be the October deficit.
++#
+ # Writes, for each region set of validation.toml (e.g. _pan, _tsar):
+ #   sea_ice_growth_<set>.jld2 (diagnostics folder): (region, average) volumes per daily mean, m³: growth, freezing,
+ #       melting, top, frazil, interface, residual; ice_area (m²), Q_interface_ice, Q_top_ice (W/m²); (region, class,
+@@ -60,6 +65,10 @@ growth_split_names = ("growth", "Q_top", "Q_bottom", "Q_frazil", "Q_interface")
+ growth_split_class_edges = [0.1, 0.3, 0.5, 1.0, 2.0]
+ growth_split_class_names = ["open water (ℵ < 0.01)", "h < 0.1 m", "0.1–0.3 m", "0.3–0.5 m", "0.5–1 m", "1–2 m", "≥ 2 m"]
+ growth_split_class(ℵ, h) = (ℵ < 0.01 || h ≤ 0) ? 1 : 2 + searchsortedlast(growth_split_class_edges, h)
++# Snow tables (347): ClimaSeaIce's consolidation thickness (0.05 m) and a fixed bottom temperature for the snow's share
++# of the resistance (−1.8 °C: the liquidus at S ≈ 33; at S = 28 it is −1.5 °C, a ~3 % change of the share at 10 K)
++const growth_split_consolidation = 0.05
++const growth_split_bottom_temperature = -1.8
+ 
+ growth_split_grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
+ growth_split_Nx, growth_split_Ny = size(growth_split_grid)[1:2]
+@@ -74,6 +83,9 @@ growth_split_keys, growth_split_times = jldopen(sea_ice_output_file) do file
+     keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
+ end
+ growth_split_averages = findall(>(0), growth_split_times)
++# Snow and the column's temperatures (patch 347), if the run saved them
++growth_split_snow = jldopen(f -> all(n -> haskey(f, "timeseries/$n"), ("hs", "T_surface", "T_ice_top")), sea_ice_output_file)
++growth_split_snow && @info "Snow fields found (hs, T_surface, T_ice_top): the snow tables are added (patch 347)"
+ isnothing(growth_split_days) || (growth_split_averages = first(growth_split_averages, growth_split_days))
+ # Each average's window (s): from the previous saved time (0 for the first) to its own
+ growth_split_windows = [growth_split_times[n] - (n == 1 ? 0.0 : growth_split_times[n-1]) for n in growth_split_averages]
+@@ -142,7 +154,31 @@ jldopen(sea_ice_output_file) do file
+                 c_.class_ice_area[r, kc]  =  sum(a .* ℵ[c])
+                 c_.class_Q_top_ice[r, kc] =  sum(a .* Qt[c])   # per cell already × ℵ: Σ A Q_top / Σ A ℵ = per ice area
+             end
+-            push!(growth_split_results[s], merge(r_, c_))
++            # Snow (347): per (region, class), Σ A ℵ hs (m³ of snow), and over the columns whose conduction sets Q_top
++            # (consolidated ice, surface below freezing: h ≥ hᶜ, T_surface < −1 °C, T_b − T_surface > 1 K, Q_top > 0)
++            # the snow's share of the thermal resistance s = (T_ice_top − T_surface) / (T_b − T_surface) and the
++            # upper bound of the extra growth without it, Q_top s / (1 − s) / (ρᵢℒ) (the conduction with the surface
++            # temperature held: a real surface would warm, so the true gain is smaller)
++            sn_ = (class_snow = zeros(R, C), class_share = zeros(R, C), class_share_area = zeros(R, C),
++                   class_no_snow_bound = zeros(R, C))
++            if growth_split_snow
++                hs, Tu, Tsi = max.(field("hs"), 0), field("T_surface"), field("T_ice_top")
++                Tb = growth_split_bottom_temperature
++                valid = (max.(field("h"), 0) .≥ growth_split_consolidation) .& (Tu .< -1) .& ((Tb .- Tu) .> 1) .&
++                        (Qt .> 0) .& (ℵ .> 0)
++                share = ifelse.(valid, clamp.((Tsi .- Tu) ./ (Tb .- Tu), 0, 0.95), 0.0)
++                for (r, code) in enumerate(regions.codes), kc in 1:C
++                    c = regions.masks[code] .& (k .== kc)
++                    any(c) || continue
++                    v = c .& valid
++                    sn_.class_snow[r, kc] = sum(A[c] .* ℵ[c] .* hs[c])
++                    any(v) || continue
++                    sn_.class_share[r, kc]         = sum(A[v] .* ℵ[v] .* share[v])
++                    sn_.class_share_area[r, kc]    = sum(A[v] .* ℵ[v])
++                    sn_.class_no_snow_bound[r, kc] = sum(A[v] .* Qt[v] .* share[v] ./ (1 .- share[v])) / growth_split_ρℒ * w
++                end
++            end
++            push!(growth_split_results[s], merge(r_, c_, sn_))
+         end
+     end
+ end
+@@ -239,6 +275,33 @@ for (s, regions) in enumerate(growth_split_sets)
+             println(io, "| ", name, " | ", join([@sprintf("%+.0f", x) for x in values_], " | "), " |")
+         end
+         println(io)
++        if growth_split_snow
++            @printf(io, "### %s snow by thickness class (Σ regions)\n\n", label)
++            println(io, "Snow depth: Σ A ℵ hs / Σ A ℵ (cm). Share: the snow's part of the column's thermal resistance, ",
++                    "(T_ice_top − T_surface) / (T_b − T_surface), T_b = $(growth_split_bottom_temperature) °C, mean over ",
++                    "the ice whose conduction sets Q_top (h ≥ $(growth_split_consolidation) m, surface below −1 °C), ",
++                    "with that ice's area. Without snow, upper bound: the extra growth if that ice conducted without its ",
++                    "snow at the same surface temperature, Q_top s/(1 − s)/ρᵢℒ (km³); the real gain is smaller.\n")
++            println(io, "| Class | Snow depth (cm) | Share of resistance | Ice with a solved surface (10³ km²) | Without snow, upper bound (km³) |")
++            println(io, "|---|---|---|---|---|")
++            for (kc, name) in enumerate(growth_split_class_names)
++                area_ice = sum(sum(results[t].class_ice_area[:, kc]) for t in span)
++                area_ok  = sum(sum(results[t].class_share_area[:, kc]) for t in span)
++                depth = area_ice > 0 ? 100 * sum(sum(results[t].class_snow[:, kc]) for t in span) / area_ice : NaN
++                share = area_ok > 0 ? sum(sum(results[t].class_share[:, kc]) for t in span) / area_ok : NaN
++                @printf(io, "| %s | %.1f | %.2f | %.0f | %+.0f |\n", name, depth, share, area_ok / length(span) / 1e9,
++                        class_total(:class_no_snow_bound, kc))
++            end
++            println(io)
++            @printf(io, "### %s without snow, upper bound, by thickness class and region (km³)\n\n", label)
++            println(io, "| Class | ", join(regions.codes[shown], " | "), " |")
++            println(io, "|---|", repeat("---|", length(shown)))
++            for (kc, name) in enumerate(growth_split_class_names)
++                bounds_ = [sum(results[t].class_no_snow_bound[r, kc] for t in span) / 1e9 for r in shown]
++                println(io, "| ", name, " | ", join([@sprintf("%+.0f", x) for x in bounds_], " | "), " |")
++            end
++            println(io)
++        end
+     end
+     table = String(take!(io))
+     print(table)
+diff --git a/config_sep2005_15km_glorysz_z05_era5winds_lim2_snow.toml b/config_sep2005_15km_glorysz_z05_era5winds_lim2_snow.toml
+new file mode 100644
+index 0000000..0470ca0
+--- /dev/null
++++ b/config_sep2005_15km_glorysz_z05_era5winds_lim2_snow.toml
+@@ -0,0 +1,87 @@
++# Patch 347: the growth question (G), step 3. PIOMAS grows +1 919 km³ from 1 Sep to 1 Nov 2005; this candidate +1 441,
++# short ~520 km³, all in October. Patch 346: October's growth is ~850 km³ of new and thin ice (h < 0.5 m) in both the
++# candidate and the reference, and the thinnest ice (h < 0.1 m) loses only ~74 W/m² through its top, no more than
++# 0.1–0.3 m ice. Suspect: snow on new ice (one slab per cell: ice formed in a lead shares the cell's snow at once; an ITD
++# such as PIOMAS's starts new ice snow-free). This run adds the snow thickness and the surface and snow–ice interface
++# temperatures to the growth fields ([output] sea_ice_growth_fields, patch 347), so analysis/sea_ice_growth_split.jl can
++# give the snow's share of each class's thermal resistance and an upper bound of the growth without snow insulation.
++# THIS RUN: the production candidate (the _growth run's config, one GPU); only outputs added.
++# Prediction: day-61 volume 11 634.09 km³ as the _growth run (outputs only). October, h < 0.5 m: hs 2–5 cm, snow share
++#   0.3–0.6; upper bound of the extra growth without snow ≥ 300 km³ if snow is the October deficit, < 100 km³ if not.
++
++architecture = "GPU"   # "GPU" or "CPU"
++experiment   = "sep2005_15km_glorysz_z05_era5winds_lim2_snow"  # name of the run: output and figures go to output_dir/<experiment> and figure_dir/<experiment>
++
++[parallel]
++partition = [1, 1]   # [Px, Py]: one GPU
++
++[grid]
++spacing_km = 15     # largest horizontal grid spacing [km] (at the pole; ~15% finer near the Atlantic edge)
++Nz         = 50     # vertical levels
++depth      = 5000   # maximum depth (m)
++bathymetry       = "GEBCO2026"   # "GEBCO2026" (15″, with IBCAO), "ETOPO" (ETOPO 2022, 60″) or "GLORYS" (GLORYS's own sea floor)
++bottom           = "partial"     # "partial": bottom cells cut at the sea floor; "full": whole cells
++vertical         = "glorys"      # GLORYS12's 50 levels (0.99 m top cell); `depth` is not used (vertical_grid.jl)
++
++[ocean]
++vertical_mixing_closure = "NEMO"       # NEMO's TKE scheme, GLORYS12's (as the reference hindcast; the control used CATKE)
++nemo_parameters         = "glorys12"   # GLORYS12's NEMO 3.1 TKE defaults (nemo_tke_presets.jl)
++air_sea_fluxes          = "core"       # CORE bulk formulae over open water (as the reference hindcast and GLORYS12)
++
++[sea_ice]
++air_ice_fluxes = "core"           # as the reference hindcast: constant air–ice coefficients, 1.63e-3
++albedo = "ccsm3"                  # as the reference hindcast (the albedo fix)
++evp_substeps = 300                # 150 leaves 7 % error in the Archipelago (27 Nov test); 300: 1 %, nearly free
++ice_ocean_heat_flux = "lim2"      # LIM2's bulk flux, u★ from the ice–ocean slip (sea_ice_lim2.jl)
++conduction_factor = "lim2"        # LIM2's sub-grid conduction factor G(hₑ) (Fichefet & Morales Maqueda 1997; sea_ice_conduction_factor.jl)
++ice_ocean_roughness = 0.049       # under-ice z₀ (m): C_w from the log law over the top cell (ice_ocean_drag.jl; Roy et al. 2015, Icepack)
++
++[time]
++start_date = 2005-09-01   # initial condition (GLORYS); the run starts at 00:00 on this date
++end_date   = 2005-11-01   # the run ends at 00:00 on this date; for short tests a date and time, e.g. 1993-01-01T03:00
++dt_minutes = 10           # time step
++
++[atmosphere]
++forcing = "jra55"      # the atmosphere, for the run's own dates: "jra55" ("era5" still to add)
++wind_dir = "jra55_era5_winds"   # JRA55-do wind files with ERA5's winds (forcing/era5_winds_as_jra55.jl); inside data_dir
++pressure = true            # true: JRA55's sea-level pressure acts on the ocean; false: it does not (nested_pressure_off.jl
++                           # switches off what NumericalEarth applies by itself). Off by default: with it, Fram Strait
++                           # drifts away from GLORYS over the first days, with or without the inverse barometer (#64)
++
++[output]
++sea_ice_growth_fields = true   # growth, Q_top, Q_bottom, Q_frazil, Q_interface (344); hs, T_surface, T_ice_top (347)
++average_hours   = 24      # time-averaged output (3D ocean, free surface, sea ice), written to output_dir
++free_surface_hours = 0    # free surface alone, averaged over this many hours (1: hourly, for tide gauges), written to
++                          # arctic_free_surface.jld2 (~20 MB a day at 15 km); 0 = off
++checkpoint_days = 30      # how often the full model state is saved for restarts
++restart         = false   # true: continue from the latest checkpoint in output_dir
++sea_ice_budget  = true    # sea_ice_volume_budget.csv: daily ice volume budget, a conservation check (sea_ice_budget.jl)
++monitor_hours   = 0       # monitor.csv: transports through the open sides, mean η against GLORYS's, volume budget,
++                          # fastest point (plotting/volume_budget.jl, plotting/max_speed.jl); 0 = off
++
++[transports]
++# Volume, heat, salt and freshwater transports through the sections and the open boundaries (see transports.jl).
++online                = false  # true: computed every time step and averaged over average_hours, written to arctic_transports.jld2
++reference_temperature = 0      # heat transport relative to this temperature (°C)
++reference_salinity    = 34.8   # freshwater transport relative to this salinity (g/kg)
++
++# The sections are in sections.toml, the same for every run (they are also boundaries of the PAN regions). All are
++# computed; to compute only some, list them: sections = ["fram_strait", "barents_sea_opening"]
++
++[boundaries]
++velocity_inflow_days = 0.0417   # oblique radiation on u, v: nudging timescale toward GLORYS on inflow (0.0417 days = 1 hour).
++                                # With 1 day, a partial bottom cell on the Atlantic open face drifted to −0.9 m/s
++                                # (GLORYS −0.26); 1 hour removes it and moves the section transports by < 0.1 Sv
++tracer_inflow_km     = 20  # T, S reservoir inflow relaxation length, both open sides
++relaxation_hours     = 6   # T, S and baroclinic u, v relax toward GLORYS in a ~2/3° band along the open sides
++                           # over this timescale; 0 = off (nested_ocean_model's default is 6)
++
++# Volume control (volume_control.jl): the net inflow through the two open sides together is pinned at every barotropic
++# substep, as NEMO and ROMS do; Flather splits it between the sides. Without it the domain's volume drifts from GLORYS's.
++follow_glorys_volume      = true   # true: the net inflow follows GLORYS's domain-mean η, with the surface freshwater handed back
++volume_relaxation_days    = 1      # with follow_glorys_volume: time over which the remaining drift from GLORYS's mean η is removed
++follow_glorys_tendency    = false  # with follow_glorys_volume: true also follows GLORYS's rate of change exactly
++# net_inflow_Sv           = 0.0    # with follow_glorys_volume = false: a constant net inflow instead (Sv, positive into the domain);
++                                   # with neither, Flather alone (no volume control)
++net_inflow_depth_exponent = 0.5    # the pin's correction to each boundary column ∝ Hᵖ: 0 uniform per length, 1 uniform velocity
++                                   # (NEMO, ROMS), 0.5 a uniform shift of GLORYS's η in Flather
+diff --git a/panarctic.jl b/panarctic.jl
+index d9c043e..6b77056 100644
+--- a/panarctic.jl
++++ b/panarctic.jl
+@@ -544,6 +544,18 @@ if get(output, "sea_ice_growth_fields", false)
+                                Q_frazil    = NumericalEarth.Diagnostics.frazil_heat_flux(coupled_model),
+                                Q_interface = coupled_model.interfaces.sea_ice_ocean_interface.fluxes.interface_heat))
+     @info "Sea-ice output: growth terms too (growth, Q_top, Q_bottom, Q_frazil, Q_interface; [output] sea_ice_growth_fields)"
++    # Patch 347: the snow on the ice and the column's temperatures, to see how much the snow insulates the ice:
++    #   hs         snow thickness per ice area (m)
++    #   T_surface  the exposed (snow, or ice where there is none) top surface temperature (°C)
++    #   T_ice_top  the snow–ice interface temperature (ClimaSeaIce's ice top_surface_temperature with snow), °C
++    # The snow's share of the column's thermal resistance is (T_ice_top − T_surface) / (T_bottom − T_surface).
++    if !isnothing(sea_ice.model.snow_thermodynamics)
++        sea_ice_outputs = merge(sea_ice_outputs,
++                                (; hs        = sea_ice.model.snow_thickness,
++                                   T_surface = exposed_surface_temperature,
++                                   T_ice_top = sea_ice.model.ice_thermodynamics.top_surface_temperature))
++        @info "Sea-ice output: snow thickness and the surface and snow–ice interface temperatures too (patch 347)"
++    end
+ end
+ 
+ # Attached to the coupled simulation, whose run loop accumulates the averages every time step.
+-- 
+2.43.0
+
