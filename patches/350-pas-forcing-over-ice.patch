@@ -1,0 +1,202 @@
+From 4587b35eb630f627550e153250cdc5792a284e42 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 14:11:58 -0500
+Subject: [PATCH] 350: analysis/forcing_over_ice.jl (JRA55-do vs ERA5 over the
+ run's ice: 2 m temperature, snowfall, LW down)
+
+By region and month, each reanalysis at the model's cell centres, daily means weighted by the run's ice area. Files
+read on their own coordinates and units (not NumericalEarth's ERA5 Field). ERA5 from
+panarctic-tools/sandbox/download_era5_surface.jl.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/forcing_over_ice.jl | 177 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 177 insertions(+)
+ create mode 100644 analysis/forcing_over_ice.jl
+
+diff --git a/analysis/forcing_over_ice.jl b/analysis/forcing_over_ice.jl
+new file mode 100644
+index 0000000..c656466
+--- /dev/null
++++ b/analysis/forcing_over_ice.jl
+@@ -0,0 +1,177 @@
++# The atmospheric forcing over a run's ice from two reanalyses, JRA55-do (the model's forcing) and ERA5, by region and
++# month (the growth question G, patch 350: is the October growth deficit against PIOMAS in the forcing?): 2 m air
++# temperature, snowfall and downward longwave radiation, each reanalysis at the model's cell centres (nearest point of
++# its own grid), averaged over each day and weighted by the run's ice area that day (A ℵ, ℵ > extent_threshold).
++#
++#   julia --project=. analysis/forcing_over_ice.jl config.toml
++#
++# For scale: 1 W/m² more heat loss over 7 × 10⁶ km² of ice for 31 days is ~60 km³ of ice (ρᵢℒ = 3.0e8 J/m³).
++#
++# Files, read with NCDatasets on their own coordinates (NumericalEarth's ERA5 Field over longitude (−180, 180) is
++# shifted by 180°, patch 296; NumericalEarth's ERA5 units are not used either):
++#   JRA55-do: the yearly files the run used (tas K, 3-hourly instantaneous; prsn kg m⁻² s⁻¹ and rlds W m⁻², 3-hourly
++#             means at 01:30, 04:30, …): every record of the day is averaged.
++#   ERA5:     hourly single-level files at 00, 03, …, 21 UTC over FORCING_ERA5_REGION, downloaded beforehand by
++#             panarctic-tools/sandbox/download_era5_surface.jl (t2m K; sf m of water over the hour ending at the
++#             stamp → /3600 s × 1000 kg/m³; strd J/m² over that hour → /3600 s). Eight hours of 24 a day: an
++#             unbiased sample for monthly means, not a daily total.
++# Outputs figure_dir/forcing_over_ice_<set>.md. CPU.
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../diagnostics/sea_ice.jl")
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Grids: λnode, φnode
++using NumericalEarth
++using NumericalEarth.DataWrangling: Metadatum, BoundingBox, metadata_path, NCDatasets
++using NumericalEarth.DataWrangling.ERA5: ERA5HourlySingleLevel
++using Dates, JLD2, Printf
++
++# The box of the ERA5 download: the same in panarctic-tools/sandbox/download_era5_surface.jl (the file names include it)
++const FORCING_ERA5_REGION = BoundingBox(longitude = (-180, 180), latitude = (43, 90))
++
++# (label, NumericalEarth name, JRA55 netcdf name, ERA5 netcdf name, ERA5 factor to the JRA55 unit, offset), output unit
++const forcing_variables = (
++    (label = "T2m (°C)",          name = :temperature,                    jra55 = "tas",  era5 = "t2m",
++     era5_factor = 1.0,           offset = -273.15),
++    (label = "snowfall (mm/day)", name = :snowfall,                       jra55 = "prsn", era5 = "sf",
++     era5_factor = 1000 / 3600,   offset = 0.0),
++    (label = "LW down (W/m²)",    name = :downwelling_longwave_radiation, jra55 = "rlds", era5 = "strd",
++     era5_factor = 1 / 3600,      offset = 0.0))
++# JRA55's name for snowfall in NumericalEarth
++forcing_jra55_name(name) = name == :snowfall ? :snow_freshwater_flux : name
++# Snowfall in kg m⁻² s⁻¹ shown as mm of water per day
++forcing_display(v, x) = v.name == :snowfall ? 86400 * x : x + v.offset
++
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: run panarctic.jl $config_file first")
++
++forcing_grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++forcing_Nx, forcing_Ny = size(forcing_grid)[1:2]
++forcing_area = cell_areas(forcing_grid)
++forcing_sets = [region_masks(forcing_grid; set) for set in region_set_names(validation)]
++forcing_threshold = sea_ice_settings(validation).extent_threshold
++forcing_ccc = (Center(), Center(), Center())
++forcing_λ = [λnode(i, j, 1, forcing_grid, forcing_ccc...) for i in 1:forcing_Nx, j in 1:forcing_Ny]
++forcing_φ = [φnode(i, j, 1, forcing_grid, forcing_ccc...) for i in 1:forcing_Nx, j in 1:forcing_Ny]
++
++forcing_keys, forcing_times = jldopen(sea_ice_output_file) do file
++    keys_ = sort(filter(!=("serialized"), keys(file["timeseries/t"])), by = s -> parse(Int, s))
++    keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
++end
++forcing_averages = findall(>(0), forcing_times)
++config["output"]["average_hours"] == 24 || error("forcing_over_ice.jl expects daily averages")
++forcing_start = DateTime(config["time"]["start_date"])
++forcing_days = [Date(forcing_start + Millisecond(round(Int, 1000 * forcing_times[n])) - Day(1)) for n in forcing_averages]
++
++# ## Reading: (longitudes, latitudes, the day's mean) on the file's own grid
++forcing_maps = Dict{String, Any}()
++
++function forcing_open(path, varname)
++    isfile(path) || error("No $path (ERA5: download it with panarctic-tools/sandbox/download_era5_surface.jl)")
++    ds = NCDatasets.Dataset(path)
++    coordinate(names) = (k = findfirst(n -> haskey(ds, n), names); isnothing(k) && error("No $(names) in $path"); names[k])
++    λs = Float64.(ds[coordinate(("longitude", "lon"))][:])
++    φs = Float64.(ds[coordinate(("latitude", "lat"))][:])
++    var = ds[varname]
++    dims = NCDatasets.dimnames(var)
++    (startswith(dims[1], "lon") && startswith(dims[2], "lat")) || error("Unexpected dimensions $dims in $path")
++    return ds, λs, φs, var, dims
++end
++
++function forcing_jra55_day(v, on_day)
++    md = Metadatum(forcing_jra55_name(v.name); dataset = MultiYearJRA55(), date = DateTime(on_day), dir_kw...)
++    ds, λs, φs, var, dims = forcing_open(metadata_path(md), v.jra55)
++    times = ds[dims[3]][:]
++    records = findall(t -> Date(year(t), month(t), Dates.day(t)) == on_day, times)
++    isempty(records) && error("No $(v.jra55) records on $on_day in $(metadata_path(md))")
++    mean_ = sum(Float64.(coalesce.(var[:, :, r], NaN)) for r in records) ./ length(records)
++    close(ds)
++    return λs, φs, mean_
++end
++
++function forcing_era5_day(v, on_day)
++    total = nothing
++    λs = φs = Float64[]
++    for era5_hour in 0:3:21
++        md = Metadatum(v.name; dataset = ERA5HourlySingleLevel(), date = DateTime(on_day) + Hour(era5_hour),
++                       region = FORCING_ERA5_REGION)
++        ds, λs, φs, var, _ = forcing_open(metadata_path(md), v.era5)
++        x = Float64.(coalesce.(ndims(var) == 3 ? var[:, :, 1] : var[:, :], NaN)) .* v.era5_factor
++        close(ds)
++        total = isnothing(total) ? x : total .+ x
++    end
++    return λs, φs, total ./ 8
++end
++
++function forcing_at_cells(label, λs, φs, data)
++    if !haskey(forcing_maps, label)
++        Δλ = λs[2] - λs[1]
++        isapprox(length(λs) * Δλ, 360; atol = abs(Δλ)) || error("$label: longitudes do not go round the globe")
++        is = [mod(round(Int, (λ - λs[1]) / Δλ), length(λs)) + 1 for λ in forcing_λ]
++        js = [argmin(abs.(φs .- φ)) for φ in forcing_φ]
++        forcing_maps[label] = (is, js)
++        @info @sprintf("%s: file grid %d × %d, longitudes %.3f to %.3f (%.4f°), latitudes %.2f to %.2f", label,
++                       length(λs), length(φs), first(λs), last(λs), Δλ, minimum(φs), maximum(φs))
++    end
++    is, js = forcing_maps[label]
++    return [data[is[c], js[c]] for c in CartesianIndices(is)]
++end
++
++# ## Every day: Σ A ℵ x and Σ A ℵ by (set, region, variable, dataset, month)
++forcing_months = sort(unique(month.(forcing_days)))
++forcing_sums = [Dict(m => zeros(length(regions.codes), length(forcing_variables), 2) for m in forcing_months)
++                for regions in forcing_sets]
++forcing_weights = [Dict(m => zeros(length(regions.codes)) for m in forcing_months) for regions in forcing_sets]
++
++jldopen(sea_ice_output_file) do file
++    for (t, n) in enumerate(forcing_averages)
++        forcing_day_ = forcing_days[t]
++        m = month(forcing_day_)
++        ℵ = saved_centres(file["timeseries/ℵ/$(forcing_keys[n])"], forcing_Nx, forcing_Ny)
++        ℵ = ifelse.(isfinite.(ℵ) .& (ℵ .> forcing_threshold), clamp.(ℵ, 0, 1), 0.0)
++        weight = forcing_area .* ℵ
++        values_ = [(forcing_at_cells("jra55", forcing_jra55_day(v, forcing_day_)...),
++                    forcing_at_cells("era5", forcing_era5_day(v, forcing_day_)...)) for v in forcing_variables]
++        for (s, regions) in enumerate(forcing_sets), (r, code) in enumerate(regions.codes)
++            c = regions.masks[code] .& (weight .> 0)
++            any(c) || continue
++            w = weight[c]
++            forcing_weights[s][m][r] += sum(w)
++            for (k, (xj, xe)) in enumerate(values_)
++                forcing_sums[s][m][r, k, 1] += sum(w .* ifelse.(isfinite.(xj[c]), xj[c], 0.0))
++                forcing_sums[s][m][r, k, 2] += sum(w .* ifelse.(isfinite.(xe[c]), xe[c], 0.0))
++            end
++        end
++        t % 10 == 0 && @info "forcing over the ice: $forcing_day_ done"
++    end
++end
++
++# ## Tables
++for (s, regions) in enumerate(forcing_sets)
++    io = IOBuffer()
++    println(io, "# Forcing over the ice, JRA55-do vs ERA5: $experiment, $(regions.set) regions\n")
++    println(io, "Each reanalysis at the model's cell centres (nearest point), daily means (JRA55-do: every 3-hourly record ",
++            "of the day; ERA5: 00, 03, …, 21 UTC), weighted by the run's ice area A ℵ (ℵ > $forcing_threshold) that day, ",
++            "over the month. Snowfall in mm of water per day. Scale: 1 W/m² over 7 × 10⁶ km² of ice for 31 days ≈ 60 km³ of ice.\n")
++    for m in forcing_months
++        @printf(io, "## %s\n\n", Dates.monthname(m))
++        println(io, "| Region | T2m JRA55 | T2m ERA5 | Δ (°C) | Snow JRA55 | Snow ERA5 | JRA55 / ERA5 | LW↓ JRA55 | LW↓ ERA5 | Δ (W/m²) |")
++        println(io, "|---|---|---|---|---|---|---|---|---|---|")
++        for (r, code) in enumerate(regions.codes)
++            W = forcing_weights[s][m][r]
++            W > 0 || continue
++            x(k, d) = forcing_display(forcing_variables[k], forcing_sums[s][m][r, k, d] / W)
++            @printf(io, "| %s %s | %.1f | %.1f | %+.1f | %.2f | %.2f | %.2f | %.0f | %.0f | %+.1f |\n", code,
++                    regions.names[r], x(1, 1), x(1, 2), x(1, 1) - x(1, 2), x(2, 1), x(2, 2), x(2, 1) / x(2, 2),
++                    x(3, 1), x(3, 2), x(3, 1) - x(3, 2))
++        end
++        println(io)
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figure_dir, "forcing_over_ice_$(lowercase(regions.set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+-- 
+2.43.0
+
