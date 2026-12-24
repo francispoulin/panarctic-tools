@@ -1,0 +1,159 @@
+From 9ff4b0ddbc963fd8030911531c8a8de7be0516ad Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 13:58:05 -0500
+Subject: [PATCH] 349: analysis/sea_ice_snow_warren.jl (snow on the ice vs the
+ Warren et al. 1999 climatology)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+By region and month: model snow depth on pack ice (h ≥ 1 m), thin ice (h < 0.5 m) and all ice, next to Warren et
+al.'s (1999) Table 1 fit at the same cells and days. Read in EUBA and AMBA on pack ice; elsewhere an upper limit.
+Needs hs in arctic_sea_ice.jld2 (sea_ice_growth_fields from 347 on).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/sea_ice_snow_warren.jl | 131 ++++++++++++++++++++++++++++++++
+ 1 file changed, 131 insertions(+)
+ create mode 100644 analysis/sea_ice_snow_warren.jl
+
+diff --git a/analysis/sea_ice_snow_warren.jl b/analysis/sea_ice_snow_warren.jl
+new file mode 100644
+index 0000000..56c825c
+--- /dev/null
++++ b/analysis/sea_ice_snow_warren.jl
+@@ -0,0 +1,131 @@
++# A run's snow on the ice against the Warren et al. (1999) snow climatology, by region and month (the growth question
++# G, patch 349: is our snow too deep, or deep in the wrong places?). Needs a run that saved the snow thickness:
++# [output] sea_ice_growth_fields = true from patch 347 on (`hs` in arctic_sea_ice.jld2).
++#
++#   julia --project=. analysis/sea_ice_snow_warren.jl config.toml
++#
++# Warren, Rigor and Untersteiner (1999, J. Climate 12, 1814–1829), Table 1: a two-dimensional quadratic fit to the snow
++# depth measured at the Soviet North Pole drifting stations, 1954–91,
++#     H (cm) = H₀ + A x + B y + C x y + D x² + E y²,
++# x along 0°, y along 90°E, in degrees of arc from the North Pole: x = (90 − φ) cos λ, y = (90 − φ) sin λ.
++# Valid on multiyear ice in the central Arctic (the stations' region), not in the marginal seas, where the ice forms
++# in October–November and the snow is shallower, nor on new ice in leads. rms error of the fit ~8 cm, interannual
++# standard deviation ~4 cm. So:
++#   - the comparison is read in the basins (EUBA, AMBA) on ice ≥ 1 m thick (our proxy for multiyear ice);
++#   - elsewhere the climatology is shown for reference only (marked "outside W99");
++#   - our snow on thin ice (h < 0.5 m) is given next to it: W99 is an upper limit there.
++#
++# Model snow depth: Σ A ℵ hs / Σ A ℵ over the class's cells, from each daily mean, averaged over the month. W99 at the
++# same cells and days, weighted the same way (so both see the same ice).
++#
++# Writes figure_dir/sea_ice_snow_warren_<set>.md. Runs on the CPU; reads arctic_sea_ice.jld2 and the ocean grid.
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../diagnostics/sea_ice.jl")
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Oceananigans.Grids: λnode, φnode
++using Dates, JLD2, Printf
++
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: run panarctic.jl $config_file first")
++
++# Table 1 of Warren et al. (1999): H₀, A, B, C, D, E (cm, cm per degree, cm per degree²)
++const snow_warren_coefficients = Dict(
++    9  => (15.81, 0.2119, -1.0292, -0.0868, -0.0177, -0.0723),
++    10 => (22.66, 0.3594, -1.3483, -0.1063,  0.0051, -0.0577),
++    11 => (25.57, 0.1496, -1.4643, -0.1409, -0.0079, -0.0258))
++function snow_warren_depth(m, λ, φ)   # cm
++    H₀, A, B, C, D, E = snow_warren_coefficients[m]
++    r = 90 - φ
++    x, y = r * cosd(λ), r * sind(λ)
++    return max(H₀ + A * x + B * y + C * x * y + D * x^2 + E * y^2, 0.0)
++end
++const snow_warren_regions_read = ("EUBA", "AMBA")   # where W99's stations were: read the comparison there only
++const snow_warren_pack = 1.0                         # m: ice at least this thick stands in for multiyear ice
++const snow_warren_thin = 0.5                         # m: new and thin ice
++
++snow_warren_grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++snow_warren_Nx, snow_warren_Ny = size(snow_warren_grid)[1:2]
++snow_warren_area = cell_areas(snow_warren_grid)
++snow_warren_λ = [λnode(i, j, 1, snow_warren_grid, Center(), Center(), Center()) for i in 1:snow_warren_Nx, j in 1:snow_warren_Ny]
++snow_warren_φ = [φnode(i, j, 1, snow_warren_grid, Center(), Center(), Center()) for i in 1:snow_warren_Nx, j in 1:snow_warren_Ny]
++snow_warren_sets = [region_masks(snow_warren_grid; set) for set in region_set_names(validation)]
++snow_warren_threshold = sea_ice_settings(validation).extent_threshold
++
++snow_warren_keys, snow_warren_times = jldopen(sea_ice_output_file) do file
++    haskey(file, "timeseries/hs") ||
++        error("$sea_ice_output_file has no snow thickness: the run needs [output] sea_ice_growth_fields = true (patch 347 on)")
++    keys_ = sort(filter(!=("serialized"), keys(file["timeseries/t"])), by = s -> parse(Int, s))
++    keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
++end
++snow_warren_averages = findall(>(0), snow_warren_times)
++snow_warren_start = DateTime(config["time"]["start_date"])
++# Each daily mean's month: the month of the middle of its window
++snow_warren_month(n) = month(snow_warren_start + Millisecond(round(Int, 1000 * (snow_warren_times[n] -
++                             0.5 * (snow_warren_times[n] - (n == 1 ? 0.0 : snow_warren_times[n-1]))))))
++
++# ## Sums per (set, region, class, month): Σ A ℵ hs, Σ A ℵ W99, Σ A ℵ
++# classes: 1 all ice (ℵ > threshold), 2 pack (h ≥ 1 m), 3 thin (h < 0.5 m)
++snow_warren_months = sort(unique(snow_warren_month.(snow_warren_averages)))
++snow_warren_sums = [Dict(m => zeros(length(regions.codes), 3, 3) for m in snow_warren_months) for regions in snow_warren_sets]
++snow_warren_days = Dict(m => 0 for m in snow_warren_months)
++
++jldopen(sea_ice_output_file) do file
++    for n in snow_warren_averages
++        m = snow_warren_month(n)
++        haskey(snow_warren_coefficients, m) || continue
++        read_field(name) = (x = saved_centres(file["timeseries/$name/$(snow_warren_keys[n])"], snow_warren_Nx, snow_warren_Ny);
++                            ifelse.(isfinite.(x), x, 0.0))
++        ℵ  = clamp.(read_field("ℵ"), 0, 1)
++        h  = max.(read_field("h"), 0)
++        hs = max.(read_field("hs"), 0)
++        W  = snow_warren_depth.(m, snow_warren_λ, snow_warren_φ)   # cm
++        weight = snow_warren_area .* ℵ
++        ice = ℵ .> snow_warren_threshold
++        class_masks = (ice, ice .& (h .≥ snow_warren_pack), ice .& (h .< snow_warren_thin))
++        snow_warren_days[m] += 1
++        for (s, regions) in enumerate(snow_warren_sets), (r, code) in enumerate(regions.codes), (k, cm) in enumerate(class_masks)
++            c = regions.masks[code] .& cm
++            any(c) || continue
++            snow_warren_sums[s][m][r, k, 1] += sum(weight[c] .* hs[c]) * 100   # cm
++            snow_warren_sums[s][m][r, k, 2] += sum(weight[c] .* W[c])
++            snow_warren_sums[s][m][r, k, 3] += sum(weight[c])
++        end
++    end
++end
++
++# ## Tables
++
++for (s, regions) in enumerate(snow_warren_sets)
++    io = IOBuffer()
++    println(io, "# Snow on the ice vs Warren et al. (1999): $experiment, $(regions.set) regions\n")
++    println(io, "Snow depth (cm) on the ice, Σ A ℵ hs / Σ A ℵ, from each daily mean, over the month. W99: Warren et al. ",
++            "(1999) Table 1 fit at the same cells and days, weighted the same way (rms error of the fit ~8 cm, interannual ",
++            "s.d. ~4 cm). W99 is a multiyear-ice climatology of the central Arctic (1954–91 drifting stations): read it in ",
++            "$(join(snow_warren_regions_read, " and ")) on pack ice (h ≥ $(snow_warren_pack) m); elsewhere (\"outside W99\") ",
++            "and on thin ice (h < $(snow_warren_thin) m) it is an upper limit only. Ice: ℵ > $snow_warren_threshold.\n")
++    for m in snow_warren_months
++        haskey(snow_warren_coefficients, m) || continue
++        S = snow_warren_sums[s][m]
++        @printf(io, "## %s (%d daily means)\n\n", Dates.monthname(m), snow_warren_days[m])
++        println(io, "| Region | Pack: model | Pack: W99 | Pack: model / W99 | Thin: model | All ice: model | All ice: W99 | Pack area (10³ km²) | Thin area (10³ km²) |")
++        println(io, "|---|---|---|---|---|---|---|---|---|")
++        nd = max(snow_warren_days[m], 1)
++        for (r, code) in enumerate(regions.codes)
++            S[r, 1, 3] > 0 || continue
++            depth(k, q) = S[r, k, 3] > 0 ? S[r, k, q] / S[r, k, 3] : NaN
++            note = code in snow_warren_regions_read ? "" : " (outside W99)"
++            @printf(io, "| %s %s%s | %.1f | %.1f | %.2f | %.1f | %.1f | %.1f | %.0f | %.0f |\n", code, regions.names[r], note,
++                    depth(2, 1), depth(2, 2), depth(2, 1) / depth(2, 2), depth(3, 1), depth(1, 1), depth(1, 2),
++                    S[r, 2, 3] / nd / 1e9, S[r, 3, 3] / nd / 1e9)
++        end
++        println(io)
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figure_dir, "sea_ice_snow_warren_$(lowercase(regions.set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+-- 
+2.43.0
+
