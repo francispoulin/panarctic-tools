@@ -1,0 +1,218 @@
+From b89523d6f3faebffa32fecb7963c584efe494f9c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 07:13:30 -0500
+Subject: [PATCH] 345: analysis/sea_ice_growth_split.jl (growth by region and
+ month split into top, frazil, interface)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+From the growth fields of 344: per region set and month, the thermodynamic growth (km³) split exactly into the heat
+leaving the ice top, frazil and the ocean heat at the ice base (∂t V = (Q_top − Q_bottom)/ρᵢℒ, ClimaSeaIce 0.7.4,
+NumericalEarth assemble_net_sea_ice_fluxes.jl), freezing and melting, mean Q_interface and Q_top over the ice. Checks
+the domain total against sea_ice_volume_budget.csv and Q_bottom = Q_frazil + Q_interface.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/sea_ice_growth_split.jl | 189 +++++++++++++++++++++++++++++++
+ 1 file changed, 189 insertions(+)
+ create mode 100644 analysis/sea_ice_growth_split.jl
+
+diff --git a/analysis/sea_ice_growth_split.jl b/analysis/sea_ice_growth_split.jl
+new file mode 100644
+index 0000000..b3a3ffd
+--- /dev/null
++++ b/analysis/sea_ice_growth_split.jl
+@@ -0,0 +1,189 @@
++# A run's thermodynamic ice growth split by where its heat goes, by region and month (the growth question G,
++# claude/sea-ice-investigation-plan.md, step 2). Needs a run with [output] sea_ice_growth_fields = true (patch 344).
++#
++#   julia --project=. analysis/sea_ice_growth_split.jl config.toml [--days N]
++#
++# --days N: only the first N daily means (a quick test of the script on a long run).
++#
++# The slab's volume tendency (ClimaSeaIce slab_thermodynamics_tendencies.jl, per cell area) is
++#     ∂t V = (Q_top − Q_bottom) / (ρᵢ ℒ),   Q_bottom = Q_frazil + Q_interface   (NumericalEarth assemble_net_sea_ice_fluxes.jl)
++# with every flux positive upwards and already per cell (Q_top and Q_interface multiplied by ℵ, Q_frazil not), so each
++# saved daily mean splits the growth exactly into
++#   top        + Q_top / (ρᵢℒ)        heat leaving the ice to the atmosphere (turbulent + longwave + shortwave): growth
++#                                     where the surface is below freezing (= conduction through the ice), melt where it
++#                                     is at the melting point
++#   frazil     − Q_frazil / (ρᵢℒ)     ice formed in supercooled ocean water (NumericalEarth's frazil, ≤ 0 by its sign:
++#                                     heat from the ice to the ocean), open water or leads
++#   interface  − Q_interface / (ρᵢℒ)  ocean heat at the ice base: melt where the top cell is above freezing
++#   residual   growth − (top + frazil + interface): snow melt (heat taken by the snow before the ice), snow-ice
++#              (flooding) and the clipping of volume below zero; small unless snow matters
++# ρᵢℒ = 900 kg/m³ × 334 kJ/kg (NumericalEarth's sea_ice_density, ClimaSeaIce's reference_latent_heat).
++# Also: freezing and melting, the growth summed over the cells (and days) where it is positive or negative, and the
++# mean Q_interface and Q_top over the ice-covered cells (ℵ > extent_threshold), W/m².
++#
++# Writes, for each region set of validation.toml (e.g. _pan, _tsar):
++#   sea_ice_growth_<set>.jld2 (diagnostics folder): (region, average) volumes per daily mean, m³: growth, freezing,
++#       melting, top, frazil, interface, residual; ice_area (m²), Q_interface_ice, Q_top_ice (W/m²); "dates", "times"
++#   sea_ice_growth_<set>.md (figure folder): by month and over the run, km³ and W/m²
++# Checks, whole domain: Σ growth against the run's sea_ice_volume_budget.csv (thermodynamics column, same span),
++# Q_bottom against Q_frazil + Q_interface, and the sign of Q_frazil.
++#
++# Runs on the CPU, after the run; reads only arctic_sea_ice.jld2 and the grid of arctic_ocean.jld2.
++
++growth_split_days = let k = findfirst(==("--days"), ARGS)
++    isnothing(k) ? nothing : parse(Int, ARGS[k+1])
++end
++
++include("../config.jl")
++include("../validation_config.jl")
++include("../diagnostics/sea_ice.jl")
++
++using Oceananigans
++using Oceananigans.OutputReaders: OnDisk
++using Dates, JLD2, Printf
++
++isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: run panarctic.jl $config_file first")
++
++const growth_split_ρℒ = 900.0 * 334e3   # J/m³
++growth_split_names = ("growth", "Q_top", "Q_bottom", "Q_frazil", "Q_interface")
++
++growth_split_grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
++growth_split_Nx, growth_split_Ny = size(growth_split_grid)[1:2]
++growth_split_area = cell_areas(growth_split_grid)
++growth_split_sets = [region_masks(growth_split_grid; set) for set in region_set_names(validation)]
++growth_split_threshold = sea_ice_settings(validation).extent_threshold
++
++growth_split_keys, growth_split_times = jldopen(sea_ice_output_file) do file
++    all(n -> haskey(file, "timeseries/$n"), growth_split_names) ||
++        error("$sea_ice_output_file has no growth fields: the run needs [output] sea_ice_growth_fields = true (patch 344)")
++    keys_ = sort(filter(!=("serialized"), keys(file["timeseries/t"])), by = s -> parse(Int, s))
++    keys_, [Float64(file["timeseries/t/$n"]) for n in keys_]
++end
++growth_split_averages = findall(>(0), growth_split_times)
++isnothing(growth_split_days) || (growth_split_averages = first(growth_split_averages, growth_split_days))
++# Each average's window (s): from the previous saved time (0 for the first) to its own
++growth_split_windows = [growth_split_times[n] - (n == 1 ? 0.0 : growth_split_times[n-1]) for n in growth_split_averages]
++growth_split_start = DateTime(config["time"]["start_date"])
++growth_split_moment(s) = growth_split_start + Millisecond(round(Int, 1000 * s))
++growth_split_dates = [growth_split_moment(growth_split_times[n] - w) for (n, w) in zip(growth_split_averages, growth_split_windows)]
++
++# ## Every average
++
++growth_split_number(x) = isfinite(x) ? Float64(x) : 0.0
++growth_split_results = [Any[] for _ in growth_split_sets]
++growth_split_domain = zeros(length(growth_split_averages), 4)   # growth, frazil-sign check, |Q_bottom − Q_f − Q_i|, |Q_bottom|
++growth_split_frazil_positive = 0.0                               # Σ A max(Q_frazil, 0), W: should be 0
++
++jldopen(sea_ice_output_file) do file
++    for (t, n) in enumerate(growth_split_averages)
++        field(name) = growth_split_number.(saved_centres(file["timeseries/$name/$(growth_split_keys[n])"],
++                                                          growth_split_Nx, growth_split_Ny))
++        w = growth_split_windows[t]
++        A = growth_split_area
++        g, Qt, Qb, Qf, Qi = field("growth"), field("Q_top"), field("Q_bottom"), field("Q_frazil"), field("Q_interface")
++        ℵ = clamp.(field("ℵ"), 0, 1)
++
++        growth_split_domain[t, 1] = sum(A .* g) * w
++        growth_split_domain[t, 2] = sum(A .* (Qt .- Qb)) / growth_split_ρℒ * w
++        growth_split_domain[t, 3] = sum(A .* abs.(Qb .- Qf .- Qi))
++        growth_split_domain[t, 4] = sum(A .* abs.(Qb))
++        global growth_split_frazil_positive += sum(A .* max.(Qf, 0))
++
++        for (s, regions) in enumerate(growth_split_sets)
++            R = length(regions.codes)
++            r_ = (growth = zeros(R), freezing = zeros(R), melting = zeros(R), top = zeros(R), frazil = zeros(R),
++                  interface = zeros(R), residual = zeros(R), ice_area = zeros(R),
++                  Q_interface_ice = fill(NaN, R), Q_top_ice = fill(NaN, R))
++            for (r, code) in enumerate(regions.codes)
++                c = regions.masks[code]
++                a = A[c]
++                r_.growth[r]    = sum(a .* g[c]; init = 0.0) * w
++                r_.freezing[r]  = sum(a .* max.(g[c], 0); init = 0.0) * w
++                r_.melting[r]   = sum(a .* min.(g[c], 0); init = 0.0) * w
++                r_.top[r]       =  sum(a .* Qt[c]; init = 0.0) / growth_split_ρℒ * w
++                r_.frazil[r]    = -sum(a .* Qf[c]; init = 0.0) / growth_split_ρℒ * w
++                r_.interface[r] = -sum(a .* Qi[c]; init = 0.0) / growth_split_ρℒ * w
++                r_.residual[r]  = r_.growth[r] - r_.top[r] - r_.frazil[r] - r_.interface[r]
++                ice = c .& (ℵ .> growth_split_threshold)
++                r_.ice_area[r] = sum(A[ice]; init = 0.0)
++                if r_.ice_area[r] > 0   # per ice area: Q_top and Q_interface are per cell (× ℵ), so divide by ℵ
++                    r_.Q_interface_ice[r] = sum(A[ice] .* Qi[ice] ./ ℵ[ice]) / r_.ice_area[r]
++                    r_.Q_top_ice[r]       = sum(A[ice] .* Qt[ice] ./ ℵ[ice]) / r_.ice_area[r]
++                end
++            end
++            push!(growth_split_results[s], r_)
++        end
++    end
++end
++@info @sprintf("Growth split of %d averages, %s to %s", length(growth_split_averages), Date(first(growth_split_dates)),
++               Date(growth_split_moment(growth_split_times[last(growth_split_averages)])))
++
++# ## Checks (whole domain)
++
++function growth_split_check()
++    G  = sum(growth_split_domain[:, 1]) / 1e9
++    GQ = sum(growth_split_domain[:, 2]) / 1e9
++    @info @sprintf("Check: Σ growth %+.3f km³; (Q_top − Q_bottom)/ρᵢℒ %+.3f km³ (differ by snow, flooding, clipping)", G, GQ)
++    @info @sprintf("Check: Σ|Q_bottom − Q_frazil − Q_interface| / Σ|Q_bottom| = %.1e (0 if the fields are what they say); Σ A max(Q_frazil, 0) = %.3e W (0: frazil ≤ 0)",
++                   sum(growth_split_domain[:, 3]) / max(sum(growth_split_domain[:, 4]), eps()), growth_split_frazil_positive)
++    csv = joinpath(output_dir, "sea_ice_volume_budget.csv")
++    isfile(csv) || return @info "No $csv: no check against the run's budget"
++    rows = [parse.(Float64, split(l, ",")) for l in eachline(csv) if !(startswith(l, "#") || startswith(l, "time_days"))]
++    end_day = growth_split_times[last(growth_split_averages)] / 86400
++    k = findfirst(x -> isapprox(x[1], end_day; atol = 1e-3), rows)
++    isnothing(k) && return @info @sprintf("The budget has no line at day %.3f: no check", end_day)
++    @info @sprintf("Check: Σ growth to day %.1f %+.3f km³; sea_ice_volume_budget.csv thermodynamics %+.3f km³ (should agree to ~1e-3)",
++                   end_day, G, rows[k][4])
++end
++growth_split_check()
++
++# ## Files and tables
++
++growth_split_file(set) = joinpath(run_diagnostics_dir, "sea_ice_growth_$(lowercase(set)).jld2")
++growth_split_month(t) = (d = growth_split_dates[t] + Millisecond(round(Int, 500 * growth_split_windows[t])); Date(year(d), month(d)))
++
++for (s, regions) in enumerate(growth_split_sets)
++    results = [r for r in growth_split_results[s]]
++    save_diagnostics(growth_split_file(regions.set), results, regions, growth_split_grid;
++                     dates = growth_split_dates, times = growth_split_times[growth_split_averages],
++                     settings = (; ρℒ = growth_split_ρℒ, extent_threshold = growth_split_threshold))
++
++    T = length(results)
++    months = unique(growth_split_month.(1:T))
++    spans = [(Dates.format(m, "yyyy-mm"), findall(t -> growth_split_month(t) == m, 1:T)) for m in months]
++    length(spans) > 1 && push!(spans, ("Whole run", collect(1:T)))
++
++    io = IOBuffer()
++    println(io, "# Ice growth split by heat: $experiment, $(regions.set) regions\n")
++    println(io, "km³ over the span (sums of the daily means). Growth = top + frazil + interface + residual. Top: heat ",
++            "leaving the ice upwards (Q_top/ρᵢℒ; conduction where the surface freezes, minus surface melt). Frazil: ice ",
++            "formed in supercooled water. Interface: ocean heat at the ice base (negative = melt). Residual: snow melt, ",
++            "snow-ice, clipping. Freezing / melting: growth over the cells and days where it is positive / negative. ",
++            "W/m²: means over ice-covered cells (ℵ > $growth_split_threshold), per ice area, of the span's daily means.\n")
++    for (label, span) in spans
++        @printf(io, "## %s (%s to %s)\n\n", label, Date(growth_split_dates[first(span)]),
++                Date(growth_split_dates[last(span)] + Millisecond(round(Int, 1000 * growth_split_windows[last(span)]))))
++        println(io, "| Region | Growth | Freezing | Melting | Top | Frazil | Interface | Residual | Q_interface (W/m²) | Q_top (W/m²) |")
++        println(io, "|---|---|---|---|---|---|---|---|---|---|")
++        for (r, code) in enumerate(regions.codes)
++            total(q) = sum(getfield(results[t], q)[r] for t in span) / 1e9
++            function mean_flux(q)
++                x = [(getfield(results[t], q)[r], results[t].ice_area[r]) for t in span if results[t].ice_area[r] > 0]
++                return isempty(x) ? NaN : sum(v * a for (v, a) in x) / sum(a for (_, a) in x)
++            end
++            abs(total(:freezing)) + abs(total(:melting)) > 0.5 || continue   # no ice to speak of
++            @printf(io, "| %s %s | %+.0f | %+.0f | %+.0f | %+.0f | %+.0f | %+.0f | %+.0f | %.1f | %.1f |\n",
++                    code, regions.names[r], total(:growth), total(:freezing), total(:melting), total(:top),
++                    total(:frazil), total(:interface), total(:residual), mean_flux(:Q_interface_ice), mean_flux(:Q_top_ice))
++        end
++        all_regions(q) = sum(sum(getfield(results[t], q)) for t in span) / 1e9
++        @printf(io, "| **Σ regions** | %+.0f | %+.0f | %+.0f | %+.0f | %+.0f | %+.0f | %+.0f | | |\n\n",
++                all_regions(:growth), all_regions(:freezing), all_regions(:melting), all_regions(:top),
++                all_regions(:frazil), all_regions(:interface), all_regions(:residual))
++    end
++    table = String(take!(io))
++    print(table)
++    file = joinpath(figure_dir, "sea_ice_growth_$(lowercase(regions.set)).md")
++    write(file, table)
++    @info "Wrote $file"
++end
+-- 
+2.43.0
+
