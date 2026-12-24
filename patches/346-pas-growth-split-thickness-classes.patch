@@ -1,0 +1,126 @@
+From 74a795f06d3bac8937051abbd94d11b91c297ebe Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 07:52:23 -0500
+Subject: [PATCH] =?UTF-8?q?346:=20sea=5Fice=5Fgrowth=5Fsplit.jl=20by=20thi?=
+ =?UTF-8?q?ckness=20class=20(open=20water,=20h=20<=200.1=20=E2=80=A6=20?=
+ =?UTF-8?q?=E2=89=A5=202=20m)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Each column's daily mean state puts it in one class; per span, all regions together: mean ice area, growth, top,
+frazil, interface, Q_top per ice area; and growth by class and region. New ice in open water and thin ice vs
+conduction through the pack, for the October deficit against PIOMAS.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ analysis/sea_ice_growth_split.jl | 63 +++++++++++++++++++++++++++++++-
+ 1 file changed, 61 insertions(+), 2 deletions(-)
+
+diff --git a/analysis/sea_ice_growth_split.jl b/analysis/sea_ice_growth_split.jl
+index b3a3ffd..ae305f3 100644
+--- a/analysis/sea_ice_growth_split.jl
++++ b/analysis/sea_ice_growth_split.jl
+@@ -21,9 +21,16 @@
+ # Also: freezing and melting, the growth summed over the cells (and days) where it is positive or negative, and the
+ # mean Q_interface and Q_top over the ice-covered cells (ℵ > extent_threshold), W/m².
+ #
++# By thickness class (patch 346): the same terms for each column's class on each day (open water, then the daily-mean
++# h in < 0.1, 0.1–0.3, 0.3–0.5, 0.5–1, 1–2, ≥ 2 m), summed over the regions, with the class's mean ice area and Q_top
++# per ice area; and the growth of each class by region. Says whether a growth deficit is new ice (open water, thin
++# ice: what a single-category slab grows slower than an ice-thickness distribution) or conduction through the pack.
++#
+ # Writes, for each region set of validation.toml (e.g. _pan, _tsar):
+ #   sea_ice_growth_<set>.jld2 (diagnostics folder): (region, average) volumes per daily mean, m³: growth, freezing,
+-#       melting, top, frazil, interface, residual; ice_area (m²), Q_interface_ice, Q_top_ice (W/m²); "dates", "times"
++#       melting, top, frazil, interface, residual; ice_area (m²), Q_interface_ice, Q_top_ice (W/m²); (region, class,
++#       average) class_growth, class_top, class_frazil, class_interface (m³), class_ice_area (m², Σ A ℵ),
++#       class_Q_top_ice (W, Σ A Q_top: divide by class_ice_area for W/m² of ice); "dates", "times"
+ #   sea_ice_growth_<set>.md (figure folder): by month and over the run, km³ and W/m²
+ # Checks, whole domain: Σ growth against the run's sea_ice_volume_budget.csv (thermodynamics column, same span),
+ # Q_bottom against Q_frazil + Q_interface, and the sign of Q_frazil.
+@@ -47,6 +54,13 @@ isfile(sea_ice_output_file) || error("No sea-ice output $sea_ice_output_file: ru
+ const growth_split_ρℒ = 900.0 * 334e3   # J/m³
+ growth_split_names = ("growth", "Q_top", "Q_bottom", "Q_frazil", "Q_interface")
+ 
++# Thickness classes (patch 346), from each column's daily-mean h (the thickness where there is ice) and ℵ: open water
++# (ℵ < 0.01 or no ice), then h in [0, 0.1), [0.1, 0.3), [0.3, 0.5), [0.5, 1), [1, 2), ≥ 2 m. A column belongs to one class
++# per day; new ice that forms during a day in open water is counted in the class of the day's mean state.
++growth_split_class_edges = [0.1, 0.3, 0.5, 1.0, 2.0]
++growth_split_class_names = ["open water (ℵ < 0.01)", "h < 0.1 m", "0.1–0.3 m", "0.3–0.5 m", "0.5–1 m", "1–2 m", "≥ 2 m"]
++growth_split_class(ℵ, h) = (ℵ < 0.01 || h ≤ 0) ? 1 : 2 + searchsortedlast(growth_split_class_edges, h)
++
+ growth_split_grid = FieldTimeSeries(ocean_output_file, "η"; backend = OnDisk()).grid
+ growth_split_Nx, growth_split_Ny = size(growth_split_grid)[1:2]
+ growth_split_area = cell_areas(growth_split_grid)
+@@ -82,6 +96,7 @@ jldopen(sea_ice_output_file) do file
+         A = growth_split_area
+         g, Qt, Qb, Qf, Qi = field("growth"), field("Q_top"), field("Q_bottom"), field("Q_frazil"), field("Q_interface")
+         ℵ = clamp.(field("ℵ"), 0, 1)
++        k = growth_split_class.(ℵ, max.(field("h"), 0))   # thickness class of each column (patch 346)
+ 
+         growth_split_domain[t, 1] = sum(A .* g) * w
+         growth_split_domain[t, 2] = sum(A .* (Qt .- Qb)) / growth_split_ρℒ * w
+@@ -111,7 +126,23 @@ jldopen(sea_ice_output_file) do file
+                     r_.Q_top_ice[r]       = sum(A[ice] .* Qt[ice] ./ ℵ[ice]) / r_.ice_area[r]
+                 end
+             end
+-            push!(growth_split_results[s], r_)
++            # By thickness class (346): (region, class) volumes (m³) over this average, ice area (m²) and the ice-area
++            # weighted Q_top (W, divided by the ice area in the tables)
++            C = length(growth_split_class_names)
++            c_ = (class_growth = zeros(R, C), class_top = zeros(R, C), class_frazil = zeros(R, C),
++                  class_interface = zeros(R, C), class_ice_area = zeros(R, C), class_Q_top_ice = zeros(R, C))
++            for (r, code) in enumerate(regions.codes), kc in 1:C
++                c = regions.masks[code] .& (k .== kc)
++                any(c) || continue
++                a = A[c]
++                c_.class_growth[r, kc]    =  sum(a .* g[c]) * w
++                c_.class_top[r, kc]       =  sum(a .* Qt[c]) / growth_split_ρℒ * w
++                c_.class_frazil[r, kc]    = -sum(a .* Qf[c]) / growth_split_ρℒ * w
++                c_.class_interface[r, kc] = -sum(a .* Qi[c]) / growth_split_ρℒ * w
++                c_.class_ice_area[r, kc]  =  sum(a .* ℵ[c])
++                c_.class_Q_top_ice[r, kc] =  sum(a .* Qt[c])   # per cell already × ℵ: Σ A Q_top / Σ A ℵ = per ice area
++            end
++            push!(growth_split_results[s], merge(r_, c_))
+         end
+     end
+ end
+@@ -180,6 +211,34 @@ for (s, regions) in enumerate(growth_split_sets)
+         @printf(io, "| **Σ regions** | %+.0f | %+.0f | %+.0f | %+.0f | %+.0f | %+.0f | %+.0f | | |\n\n",
+                 all_regions(:growth), all_regions(:freezing), all_regions(:melting), all_regions(:top),
+                 all_regions(:frazil), all_regions(:interface), all_regions(:residual))
++
++        # By thickness class (346): all regions together, then the growth of each class by region
++        class_total(q, kc) = sum(sum(getfield(results[t], q)[:, kc]) for t in span) / 1e9
++        class_area(kc) = sum(sum(results[t].class_ice_area[:, kc]) for t in span) / length(span) / 1e9   # 10³ km²
++        function class_Q_top(kc)
++            a = sum(sum(results[t].class_ice_area[:, kc]) for t in span)
++            return a > 0 ? sum(sum(results[t].class_Q_top_ice[:, kc]) for t in span) / a : NaN
++        end
++        @printf(io, "### %s by thickness class (Σ regions)\n\n", label)
++        println(io, "| Class | Mean ice area (10³ km²) | Growth | Top | Frazil | Interface | Frazil + interface | Q_top (W/m² of ice) |")
++        println(io, "|---|---|---|---|---|---|---|---|")
++        for (kc, name) in enumerate(growth_split_class_names)
++            @printf(io, "| %s | %.0f | %+.0f | %+.0f | %+.0f | %+.0f | %+.0f | %.1f |\n", name, class_area(kc),
++                    class_total(:class_growth, kc), class_total(:class_top, kc), class_total(:class_frazil, kc),
++                    class_total(:class_interface, kc), class_total(:class_frazil, kc) + class_total(:class_interface, kc),
++                    class_Q_top(kc))
++        end
++        println(io)
++        shown = [r for r in eachindex(regions.codes)
++                 if sum(abs, sum(results[t].class_growth[r, :] for t in span)) / 1e9 > 0.5]
++        @printf(io, "### %s growth by thickness class and region (km³)\n\n", label)
++        println(io, "| Class | ", join(regions.codes[shown], " | "), " |")
++        println(io, "|---|", repeat("---|", length(shown)))
++        for (kc, name) in enumerate(growth_split_class_names)
++            values_ = [sum(results[t].class_growth[r, kc] for t in span) / 1e9 for r in shown]
++            println(io, "| ", name, " | ", join([@sprintf("%+.0f", x) for x in values_], " | "), " |")
++        end
++        println(io)
+     end
+     table = String(take!(io))
+     print(table)
+-- 
+2.43.0
+
